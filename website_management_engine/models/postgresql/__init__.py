@@ -1,0 +1,30 @@
+# -*- coding: utf-8 -*-
+"""SQLAlchemy model package: importing registers all tables' metadata."""
+from .assistant_config_version import AssistantConfigVersionModel
+from .assistant_session import AssistantSessionModel
+from .base import Base, normalize_row, new_uuid, prefixed_table
+from .lead_handoff import LeadHandoffModel
+from .marketing_connection import MarketingConnectionModel
+from .monitoring_event import MonitoringEventModel
+from .operation_attempt import OperationAttemptModel
+from .outbox_event import OutboxEventModel
+from .site import SiteModel
+from .state_transition import StateTransitionModel
+from .tenant import TenantModel
+
+__all__ = [
+    "Base",
+    "normalize_row",
+    "new_uuid",
+    "prefixed_table",
+    "TenantModel",
+    "SiteModel",
+    "AssistantConfigVersionModel",
+    "AssistantSessionModel",
+    "MarketingConnectionModel",
+    "LeadHandoffModel",
+    "StateTransitionModel",
+    "OperationAttemptModel",
+    "OutboxEventModel",
+    "MonitoringEventModel",
+]

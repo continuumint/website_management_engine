@@ -1,0 +1,156 @@
+#!/usr/bin/python
+# -*- coding: utf-8 -*-
+"""GraphQL schema roots for the Website Management Engine.
+
+Mutations and queries implement the frozen phase-0/1 contract
+(graphene camelizes the class names to the contract's camelCase
+mutation names; e.g. ``CreateTenant`` -> ``createTenant``).
+"""
+from __future__ import print_function
+
+__author__ = "bibow"
+
+from typing import Any
+
+from graphene import Field, Int, List as GList, ObjectType, ResolveInfo, String
+
+from .mutations.activate_assistant_config import ActivateAssistantConfig
+from .mutations.assistant_session import (
+    CreateAssistantSession,
+    ExpireAssistantSession,
+)
+from .mutations.create_site import CreateSite
+from .mutations.create_tenant import CreateTenant
+from .mutations.lead_handoff import (
+    PrepareLeadHandoff,
+    ReconcileLeadHandoff,
+    RecordLeadHandoffOutcome,
+)
+from .mutations.put_assistant_config_version import PutAssistantConfigVersion
+from .queries.assistant_config_version import (
+    resolve_assistant_config_versions_by_site,
+)
+from .queries.lead_handoff import (
+    resolve_lead_handoff,
+    resolve_lead_handoff_list,
+)
+from .queries.marketing_connection import (
+    resolve_marketing_connections_by_site,
+)
+from .queries.site import resolve_site, resolve_site_list
+from .queries.state_transition import resolve_state_transitions_by_subject
+from .types.assistant_config_version import (
+    AssistantConfigVersionListType,
+    AssistantConfigVersionType,
+)
+from .types.engine_error import EngineErrorType
+from .types.lead_handoff import LeadHandoffListType, LeadHandoffType
+from .types.marketing_connection import (
+    MarketingConnectionListType,
+    MarketingConnectionType,
+)
+from .types.site import SiteListType, SiteType
+from .types.state_transition import StateTransitionListType
+
+
+def type_class():
+    return [
+        SiteType,
+        SiteListType,
+        AssistantConfigVersionType,
+        AssistantConfigVersionListType,
+        MarketingConnectionType,
+        MarketingConnectionListType,
+        LeadHandoffType,
+        LeadHandoffListType,
+        StateTransitionListType,
+        EngineErrorType,
+    ]
+
+
+class Query(ObjectType):
+    ping = String()
+
+    site = Field(SiteType, site_uuid=String(required=False))
+    site_list = Field(
+        SiteListType,
+        page_number=Int(required=False),
+        limit=Int(required=False),
+        origin=String(required=False),
+        authority_mode=String(required=False),
+    )
+    assistant_config_versions_by_site = Field(
+        AssistantConfigVersionListType,
+        site_uuid=String(required=False),
+        status=String(required=False),
+        page_number=Int(required=False),
+        limit=Int(required=False),
+    )
+    marketing_connections_by_site = Field(
+        MarketingConnectionListType,
+        site_uuid=String(required=False),
+        status=String(required=False),
+        page_number=Int(required=False),
+        limit=Int(required=False),
+    )
+    lead_handoff = Field(LeadHandoffType, handoff_uuid=String(required=False))
+    lead_handoff_list = Field(
+        LeadHandoffListType,
+        recovery_state=String(required=False),
+        session_uuid=String(required=False),
+        site_uuid=String(required=False),
+        page_number=Int(required=False),
+        limit=Int(required=False),
+    )
+    state_transitions_by_subject = Field(
+        StateTransitionListType,
+        entity_type=String(required=False),
+        entity_uuid=String(required=False),
+        page_number=Int(required=False),
+        limit=Int(required=False),
+    )
+
+    def resolve_ping(self, info: ResolveInfo) -> str:
+        return "pong"
+
+    def resolve_site(self, info: ResolveInfo, **kwargs: Any):
+        return resolve_site(info, **kwargs)
+
+    def resolve_site_list(self, info: ResolveInfo, **kwargs: Any):
+        return resolve_site_list(info, **kwargs)
+
+    def resolve_assistant_config_versions_by_site(
+        self, info: ResolveInfo, **kwargs: Any
+    ):
+        return resolve_assistant_config_versions_by_site(info, **kwargs)
+
+    def resolve_marketing_connections_by_site(
+        self, info: ResolveInfo, **kwargs: Any
+    ):
+        return resolve_marketing_connections_by_site(info, **kwargs)
+
+    def resolve_lead_handoff(self, info: ResolveInfo, **kwargs: Any):
+        return resolve_lead_handoff(info, **kwargs)
+
+    def resolve_lead_handoff_list(self, info: ResolveInfo, **kwargs: Any):
+        return resolve_lead_handoff_list(info, **kwargs)
+
+    def resolve_state_transitions_by_subject(
+        self, info: ResolveInfo, **kwargs: Any
+    ):
+        return resolve_state_transitions_by_subject(info, **kwargs)
+
+
+class Mutations(ObjectType):
+    create_tenant = CreateTenant.Field()
+    create_site = CreateSite.Field()
+    put_assistant_config_version = PutAssistantConfigVersion.Field()
+    activate_assistant_config = ActivateAssistantConfig.Field()
+    create_assistant_session = CreateAssistantSession.Field()
+    expire_assistant_session = ExpireAssistantSession.Field()
+    prepare_lead_handoff = PrepareLeadHandoff.Field()
+    record_lead_handoff_outcome = RecordLeadHandoffOutcome.Field()
+    reconcile_lead_handoff = ReconcileLeadHandoff.Field()
+
+
+__all__ = ["Query", "Mutations", "type_class"]

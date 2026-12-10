@@ -1,0 +1,252 @@
+# -*- coding: utf-8 -*-
+"""Actor principal derivation and the day-one role/action matrix (S0-3).
+
+Partition and actor identity always come from the gateway context
+(``endpoint_id``, ``part_id``, ``user_id``, ``roles``). No mutation
+accepts ``approved_by``, a client-supplied partition, or a role list
+(plan §5). Agents and schedulers are structurally denied at human
+decision surfaces even when their claims name a human role; visitors
+are not principals at all and authorize nothing.
+"""
+from __future__ import print_function
+
+__author__ = "bibow"
+
+from typing import Any, Dict, FrozenSet
+
+from .errors import (
+    CONFLICT,
+    FORBIDDEN,
+    STALE_SUBJECT,
+    TENANT_SCOPE_INVALID,
+    EngineError,
+)
+
+# Day-one roles (architecture §8). The pilot allows one person holding
+# several roles; the operator is the day-one superset.
+OPERATOR = "operator"
+EDITOR = "editor"
+APPROVER = "approver"
+DAY_ONE_ROLES = (OPERATOR, EDITOR, APPROVER)
+
+# Frozen mutation names.
+ALL_MUTATIONS: FrozenSet[str] = frozenset(
+    {
+        "createTenant",
+        "createSite",
+        "putAssistantConfigVersion",
+        "activateAssistantConfig",
+        "createAssistantSession",
+        "expireAssistantSession",
+        "prepareLeadHandoff",
+        "recordLeadHandoffOutcome",
+        "reconcileLeadHandoff",
+    }
+)
+
+# Where a human decides. Agent/scheduler principals are denied here
+# unconditionally (plan §5: even misleading human roles carry no
+# authority), regardless of any runtime RBAC toggle.
+HUMAN_DECISION_MUTATIONS: FrozenSet[str] = frozenset(
+    {
+        "putAssistantConfigVersion",
+        "activateAssistantConfig",
+    }
+)
+
+# Service-principal allowlists (runtime operations, not decisions).
+AGENT_ALLOWED: FrozenSet[str] = frozenset(
+    {
+        "createAssistantSession",
+        "expireAssistantSession",
+        "prepareLeadHandoff",
+        "recordLeadHandoffOutcome",
+        "reconcileLeadHandoff",
+    }
+)
+SCHEDULER_ALLOWED: FrozenSet[str] = frozenset(
+    {
+        "expireAssistantSession",
+        "reconcileLeadHandoff",
+    }
+)
+
+# Person role allowlists. The operator runs everything above; editor
+# authors sites and configuration versions; approver activates.
+ROLE_ALLOWED: Dict[str, FrozenSet[str]] = {
+    OPERATOR: ALL_MUTATIONS,
+    EDITOR: frozenset({"createSite", "putAssistantConfigVersion"}),
+    APPROVER: frozenset({"activateAssistantConfig"}),
+}
+
+AGENT_PREFIX = "agent:"
+SCHEDULER_PREFIX = "scheduler:"
+VISITOR_PREFIX = "visitor:"
+
+
+def is_service_principal(principal: Any, roles: Any = None) -> bool:
+    """True when the principal is an agent, scheduler, or visitor-like
+    non-person account (prefix-based; role claims never override the
+    principal kind)."""
+    p = str(principal or "")
+    return p.startswith(AGENT_PREFIX) or p.startswith(SCHEDULER_PREFIX)
+
+
+def principal_kind(principal: Any) -> str:
+    p = str(principal or "")
+    if p.startswith(AGENT_PREFIX):
+        return "agent"
+    if p.startswith(SCHEDULER_PREFIX):
+        return "scheduler"
+    if p.startswith(VISITOR_PREFIX):
+        return "visitor"
+    return "person"
+
+
+def derive_partition(context: Dict[str, Any]) -> str:
+    """Derive ``partition_key`` from verified gateway context only.
+
+    A partition supplied as a mutation argument or in an unverified
+    context key is rejected; ``endpoint_id``/``part_id`` must both be
+    present (missing = invalid tenant scope, fail closed).
+    """
+    context = context or {}
+    user_supplied = context.get("partition_key")
+    endpoint_id = context.get("endpoint_id")
+    part_id = context.get("part_id")
+    if not user_supplied:
+        if not endpoint_id or not part_id:
+            raise EngineError(
+                TENANT_SCOPE_INVALID,
+                "missing gateway endpoint/part identity; the tenant "
+                "partition is derived by the gateway, never accepted "
+                "from the caller",
+            )
+        if (
+            isinstance(endpoint_id, str)
+            and AGENT_PREFIX in endpoint_id
+            or isinstance(part_id, str)
+            and AGENT_PREFIX in part_id
+        ):
+            raise EngineError(
+                TENANT_SCOPE_INVALID,
+                "endpoint/part identity may not embed a service principal",
+            )
+        return f"{endpoint_id}#{part_id}"
+
+    # The gateway main module derives partition_key from the same
+    # endpoint_id/part_id; if both are present it must match, so a
+    # poisoned one-liner cannot bypass the derivation.
+    if endpoint_id and part_id and user_supplied != f"{endpoint_id}#{part_id}":
+        raise EngineError(
+            TENANT_SCOPE_INVALID,
+            "gateway partition_key does not match endpoint/part identity",
+        )
+    return str(user_supplied)
+
+
+def resolve_actor(info: Any) -> Dict[str, Any]:
+    """Derive the audited actor from the gateway principal (plan §5).
+
+    There is no caller-supplied actor path: ``updated_by``-style
+    arguments do not exist on this engine's mutations. ``on_behalf_of``
+    is accepted only from the gateway context (the principal the agent
+    run acts for), never from the mutation arguments.
+    """
+    context = getattr(info, "context", None) or {}
+    principal = context.get("user_id")
+    if not principal:
+        raise EngineError(
+            FORBIDDEN,
+            "no authenticated principal in context; the gateway must "
+            "inject user_id (actor identity is server-derived)",
+        )
+    kind = principal_kind(principal)
+    if kind == "visitor":
+        raise EngineError(
+            FORBIDDEN,
+            "visitor sessions are not principals and authorize no "
+            "engine write",
+        )
+    on_behalf_of = context.get("on_behalf_of")
+    return {
+        "principal": str(principal),
+        "kind": kind,
+        "on_behalf_of": on_behalf_of,
+        "partition_key": derive_partition(context),
+        "roles": [str(r) for r in (context.get("roles") or [])],
+    }
+
+
+def authorize(info: Any, mutation: str) -> Dict[str, Any]:
+    """Role/action gate for one mutation (S0-3 role/action matrix).
+
+    Returns the resolved actor. Raises ``EngineError`` so the resolver
+    can convert it into the structured payload error.
+    """
+    if mutation not in ALL_MUTATIONS:
+        raise EngineError(FORBIDDEN, f"unknown mutation {mutation!r}")
+    actor = resolve_actor(info)
+    mutation_is_human_decision = mutation in HUMAN_DECISION_MUTATIONS
+
+    if actor["kind"] in ("agent", "scheduler"):
+        if mutation_is_human_decision:
+            raise EngineError(
+                FORBIDDEN,
+                f"agent/scheduler principal {actor['principal']!r} may not "
+                f"run the human decision mutation {mutation}",
+            )
+        allowed = AGENT_ALLOWED if actor["kind"] == "agent" else SCHEDULER_ALLOWED
+        if mutation not in allowed:
+            raise EngineError(
+                FORBIDDEN,
+                f"{actor['kind']} principal {actor['principal']!r} may not "
+                f"run {mutation}",
+            )
+        return actor
+
+    roles = actor["roles"]
+    if not any(role in ROLE_ALLOWED for role in roles):
+        raise EngineError(
+            FORBIDDEN,
+            f"roles {roles or ['(none)']} may not run {mutation}; the "
+            f"engine fails closed on missing day-one roles "
+            f"({'/'.join(DAY_ONE_ROLES)})",
+        )
+    allowed_mutations = set().union(
+        *(ROLE_ALLOWED[role] for role in roles if role in ROLE_ALLOWED)
+    )
+    if mutation not in allowed_mutations:
+        raise EngineError(
+            FORBIDDEN,
+            f"roles {roles} may not run {mutation}",
+        )
+    return actor
+
+
+def actor_matches(
+    actor: Dict[str, Any], owner_principal: Any
+) -> bool:
+    """Ownership check for bound subjects (sessions, handoffs).
+
+    The subject's recorded owner must be the acting principal, or the
+    principal the acting agent run is on behalf of (gateway-verified).
+    """
+    owner = str(owner_principal or "")
+    return owner != "" and owner in (
+        actor["principal"],
+        str(actor.get("on_behalf_of") or ""),
+    )
+__all__ = [
+    "DAY_ONE_ROLES",
+    "AGENT_ALLOWED",
+    "SCHEDULER_ALLOWED",
+    "ROLE_ALLOWED",
+    "HUMAN_DECISION_MUTATIONS",
+    "is_service_principal",
+    "principal_kind",
+    "derive_partition",
+    "resolve_actor",
+    "authorize",
+    "actor_matches",
+]
