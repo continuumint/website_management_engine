@@ -60,6 +60,16 @@ ALL_MUTATIONS: FrozenSet[str] = frozenset(
         "putTranslationPolicyVersion",
         "putArtifact",
         "createAnalyticsConnection",
+        # E-08 improvement/operations (migration 0006): evidence
+        # recording and proposal authoring are runtime/authoring
+        # work; accepting a proposal is the human decision surface
+        # below; provisioning mappings stay with people.
+        "recordGEOObservation",
+        "createContentInsight",
+        "createEnhancementProposal",
+        "acceptEnhancementProposal",
+        "linkGithubRepository",
+        "assignDomain",
     }
 )
 
@@ -83,6 +93,8 @@ HUMAN_DECISION_MUTATIONS: FrozenSet[str] = frozenset(
         "activateAssistantConfig",
         # E-05: exact-subject content decisions are a human surface.
         "recordContentDecision",
+        # E-08: proposal acceptance is a human decision surface.
+        "acceptEnhancementProposal",
     }
 )
 
@@ -103,6 +115,11 @@ AGENT_ALLOWED: FrozenSet[str] = frozenset(
         "renewDeployLease",
         "completeDeployRun",
         "appendProviderDeployment",
+        # E-08: agents record evidence, interpret it into insights
+        # and propose enhancements; acceptance stays human.
+        "recordGEOObservation",
+        "createContentInsight",
+        "createEnhancementProposal",
     }
 )
 SCHEDULER_ALLOWED: FrozenSet[str] = frozenset(
@@ -135,7 +152,13 @@ ROLE_ALLOWED: Dict[str, FrozenSet[str]] = {
         }
     ),
     APPROVER: frozenset(
-        {"activateAssistantConfig", "recordContentDecision"}
+        {
+            "activateAssistantConfig",
+            "recordContentDecision",
+            # E-08: proposal acceptance is the person-approved
+            # release into a reviewable draft.
+            "acceptEnhancementProposal",
+        }
     ),
 }
 

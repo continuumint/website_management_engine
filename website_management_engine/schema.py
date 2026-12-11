@@ -35,6 +35,33 @@ from .mutations.lead_handoff import (
 )
 from .mutations.record_content_decision import RecordContentDecision
 from .mutations.request_content_review import RequestContentReview
+from .mutations.improvement import (
+    RecordGEOObservation,
+    CreateContentInsight,
+    CreateEnhancementProposal,
+    LinkGithubRepository,
+    AssignDomain,
+)
+from .mutations.accept_enhancement_proposal import AcceptEnhancementProposal
+from .queries.improvement import (
+    resolve_geo_observation_list,
+    resolve_content_insight_list,
+    resolve_enhancement_proposal_list,
+    resolve_github_repository_list,
+    resolve_domain_assignment_list,
+)
+from .types.insight import (
+    GEOObservationListType,
+    GEOObservationType,
+    ContentInsightListType,
+    ContentInsightType,
+    EnhancementProposalListType,
+    EnhancementProposalType,
+    GithubRepositoryListType,
+    GithubRepositoryType,
+    DomainAssignmentListType,
+    DomainAssignmentType,
+)
 from .mutations.put_assistant_config_version import PutAssistantConfigVersion
 from .mutations.put_content_draft import PutContentDraft
 from .queries.assistant_config_version import (
@@ -151,6 +178,16 @@ def type_class():
         AnalyticsConnectionListType,
         TranslationPolicyVersionType,
         TranslationPolicyVersionListType,
+        GEOObservationType,
+        GEOObservationListType,
+        ContentInsightType,
+        ContentInsightListType,
+        EnhancementProposalType,
+        EnhancementProposalListType,
+        GithubRepositoryType,
+        GithubRepositoryListType,
+        DomainAssignmentType,
+        DomainAssignmentListType,
     ]
 
 class Query(ObjectType):
@@ -261,6 +298,38 @@ class Query(ObjectType):
         page_number=Int(required=False),
         limit=Int(required=False),
     )
+    geo_observation_list = Field(
+        GEOObservationListType,
+        site_uuid=String(required=False),
+        status=String(required=False),
+        page_number=Int(required=False),
+        limit=Int(required=False),
+    )
+    content_insight_list = Field(
+        ContentInsightListType,
+        site_uuid=String(required=False),
+        page_number=Int(required=False),
+        limit=Int(required=False),
+    )
+    enhancement_proposal_list = Field(
+        EnhancementProposalListType,
+        site_uuid=String(required=False),
+        status=String(required=False),
+        page_number=Int(required=False),
+        limit=Int(required=False),
+    )
+    github_repository_list = Field(
+        GithubRepositoryListType,
+        site_uuid=String(required=False),
+        page_number=Int(required=False),
+        limit=Int(required=False),
+    )
+    domain_assignment_list = Field(
+        DomainAssignmentListType,
+        site_uuid=String(required=False),
+        page_number=Int(required=False),
+        limit=Int(required=False),
+    )
 
     def resolve_ping(self, info: ResolveInfo) -> str:
         return "pong"
@@ -334,6 +403,23 @@ class Query(ObjectType):
     ):
         return resolve_analytics_connection_list(info, **kwargs)
 
+    def resolve_geo_observation_list(self, info: ResolveInfo, **kwargs: Any):
+        return resolve_geo_observation_list(info, **kwargs)
+
+    def resolve_content_insight_list(self, info: ResolveInfo, **kwargs: Any):
+        return resolve_content_insight_list(info, **kwargs)
+
+    def resolve_enhancement_proposal_list(
+        self, info: ResolveInfo, **kwargs: Any
+    ):
+        return resolve_enhancement_proposal_list(info, **kwargs)
+
+    def resolve_github_repository_list(self, info: ResolveInfo, **kwargs: Any):
+        return resolve_github_repository_list(info, **kwargs)
+
+    def resolve_domain_assignment_list(self, info: ResolveInfo, **kwargs: Any):
+        return resolve_domain_assignment_list(info, **kwargs)
+
     def resolve_metrics_snapshot_list(
         self, info: ResolveInfo, **kwargs: Any
     ):
@@ -364,6 +450,12 @@ class Mutations(ObjectType):
     put_artifact = PutArtifact.Field()
     create_analytics_connection = CreateAnalyticsConnection.Field()
     record_metrics_snapshot = RecordMetricsSnapshot.Field()
+    record_geo_observation = RecordGEOObservation.Field()
+    create_content_insight = CreateContentInsight.Field()
+    create_enhancement_proposal = CreateEnhancementProposal.Field()
+    accept_enhancement_proposal = AcceptEnhancementProposal.Field()
+    link_github_repository = LinkGithubRepository.Field()
+    assign_domain = AssignDomain.Field()
 
 
 

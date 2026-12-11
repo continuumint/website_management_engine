@@ -165,6 +165,14 @@ def test_frozen_mutation_names_complete():
             "putArtifact",
             "createAnalyticsConnection",
             "recordMetricsSnapshot",
+            # E-08 improvement/operations (additive to the frozen
+            # surface; acceptance is the human decision surface).
+            "recordGEOObservation",
+            "createContentInsight",
+            "createEnhancementProposal",
+            "acceptEnhancementProposal",
+            "linkGithubRepository",
+            "assignDomain",
         }
     )
 

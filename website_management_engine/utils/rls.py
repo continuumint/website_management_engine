@@ -85,6 +85,14 @@ _MEASUREMENT_RLS_TABLES = (
     "analytics_connections",
     "metrics_snapshots",
 )
+_IMPROVEMENT_RLS_TABLES = (
+    "geo_observations",
+    "content_insights",
+    "insight_evidence",
+    "enhancement_proposals",
+    "github_repositories",
+    "domain_assignments",
+)
 
 POLICY_NAME = "tenant_isolation"
 
@@ -153,7 +161,7 @@ def all_rls_tables() -> tuple:
         _RLS_TABLES
         + _CONTENT_RLS_TABLES
         + _RELEASE_RLS_TABLES
-        + _MEASUREMENT_RLS_TABLES
+        + _IMPROVEMENT_RLS_TABLES
     )
 
 

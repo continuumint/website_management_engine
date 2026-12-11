@@ -1,6 +1,12 @@
 # -*- coding: utf-8 -*-
 """SQLAlchemy model package: importing registers all tables' metadata."""
 from .assistant_config_version import AssistantConfigVersionModel
+from .content_insight import ContentInsightModel
+from .domain_assignment import DomainAssignmentModel
+from .enhancement_proposal import EnhancementProposalModel
+from .geo_observation import GEOObservationModel
+from .github_repository import GithubRepositoryModel
+from .insight_evidence import InsightEvidenceModel
 from .analytics_connection import AnalyticsConnectionModel
 from .artifact import ArtifactModel
 from .translation_policy import TranslationPolicyVersionModel
@@ -69,4 +75,10 @@ __all__ = [
     "ArtifactModel",
     "TranslationPolicyVersionModel",
     "CheckRunModel",
+    "ContentInsightModel",
+    "DomainAssignmentModel",
+    "EnhancementProposalModel",
+    "GEOObservationModel",
+    "GithubRepositoryModel",
+    "InsightEvidenceModel",
 ]
