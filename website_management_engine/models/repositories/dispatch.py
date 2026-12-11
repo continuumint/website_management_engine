@@ -41,6 +41,10 @@ ENTITY_TYPES = (
     "check_run",
     "deploy_run",
     "provider_deployment",
+    "translation_policy_version",
+    "artifact",
+    "analytics_connection",
+    "metrics_snapshot",
     "webhook_receipt",
     "human_action",
 )

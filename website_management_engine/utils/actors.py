@@ -53,6 +53,13 @@ ALL_MUTATIONS: FrozenSet[str] = frozenset(
         "renewDeployLease",
         "completeDeployRun",
         "appendProviderDeployment",
+        # E-07 locales/measurement: artifact publication and
+        # observation recording are agent runtime work (plan §2/§9);
+        # policy and mapping changes stay with people.
+        "recordMetricsSnapshot",
+        "putTranslationPolicyVersion",
+        "putArtifact",
+        "createAnalyticsConnection",
     }
 )
 
@@ -121,6 +128,10 @@ ROLE_ALLOWED: Dict[str, FrozenSet[str]] = {
             "requestContentReview",
             # Editors author release manifests; humans decide (E-06).
             "freezeReleaseManifest",
+            # E-07: editors author locale policy and generated
+            # artifacts; policy puts are the authoring step.
+            "putTranslationPolicyVersion",
+            "putArtifact",
         }
     ),
     APPROVER: frozenset(

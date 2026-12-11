@@ -379,6 +379,108 @@ type ProviderDeploymentType {
   updatedAt: DateTime
 }
 
+type ArtifactType {
+  partitionKey: String
+  artifactUuid: String
+  siteUuid: String
+  kind: String
+  locale: String
+  generatedFromPolicyUuid: String
+  generatedFromContentVersionUuids: [String]
+  contentHash: String
+  content: String
+  revision: Int
+  createdBy: String
+  createdAt: DateTime
+  updatedBy: String
+  updatedAt: DateTime
+}
+
+type ArtifactListType {
+  pageSize: Int
+  pageNumber: Int
+  total: Int
+  artifactList: [ArtifactType]
+}
+
+type MetricsSnapshotType {
+  partitionKey: String
+  snapshotUuid: String
+  siteUuid: String
+  analyticsConnectionUuid: String
+  source: String
+  windowStart: DateTime
+  windowEnd: DateTime
+  timezone: String
+  data: JSONString
+  complete: Boolean
+  missingSources: [String]
+  snapshotHash: String
+  revision: Int
+  createdBy: String
+  createdAt: DateTime
+  updatedBy: String
+  updatedAt: DateTime
+}
+
+type MetricsSnapshotListType {
+  pageSize: Int
+  pageNumber: Int
+  total: Int
+  metricsSnapshotList: [MetricsSnapshotType]
+}
+
+type AnalyticsConnectionType {
+  partitionKey: String
+  connectionUuid: String
+  siteUuid: String
+  source: String
+  propertyRef: String
+  credentialRef: String
+  mappingNotes: JSONString
+  duplicateWindowHours: Int
+  status: String
+  revision: Int
+  createdBy: String
+  createdAt: DateTime
+  updatedBy: String
+  updatedAt: DateTime
+}
+
+type AnalyticsConnectionListType {
+  pageSize: Int
+  pageNumber: Int
+  total: Int
+  analyticsConnectionList: [AnalyticsConnectionType]
+}
+
+type TranslationPolicyVersionType {
+  partitionKey: String
+  policyUuid: String
+  siteUuid: String
+  version: Int
+  requiredLocales: [String]
+  optionalLocales: [String]
+  staleAfterHours: Int
+  status: String
+  supersededByUuid: String
+  requiredLocaleCount: Int
+  optionalLocaleCount: Int
+  hasRequiredLocales: Boolean
+  revision: Int
+  createdBy: String
+  createdAt: DateTime
+  updatedBy: String
+  updatedAt: DateTime
+}
+
+type TranslationPolicyVersionListType {
+  pageSize: Int
+  pageNumber: Int
+  total: Int
+  translationPolicyVersionList: [TranslationPolicyVersionType]
+}
+
 type Query {
   ping: String
   siteReadiness(siteId: ID!): SiteReadinessType
@@ -397,6 +499,10 @@ type Query {
   releaseManifestList(status: String, pageNumber: Int, limit: Int): ReleaseManifestListType
   releaseItemsByManifest(manifestUuid: ID!, pageNumber: Int, limit: Int): ReleaseItemListType
   deployRunsByManifest(manifestUuid: ID!, pageNumber: Int, limit: Int): DeployRunListType
+  translationPolicyForSite(siteUuid: String!): TranslationPolicyVersionType
+  artifactList(siteUuid: String, kind: String, pageNumber: Int, limit: Int): ArtifactListType
+  analyticsConnectionList(siteUuid: String, pageNumber: Int, limit: Int): AnalyticsConnectionListType
+  metricsSnapshotList(siteUuid: String, source: String, pageNumber: Int, limit: Int): MetricsSnapshotListType
 }
 
 type Mutations {
@@ -419,6 +525,10 @@ type Mutations {
   renewDeployLease(deployRunUuid: ID!, fenceToken: String!): RenewDeployLease
   completeDeployRun(deployRunUuid: ID!, evidence: JSONString, fenceToken: String!, outcome: String!): CompleteDeployRun
   appendProviderDeployment(deployRunUuid: ID!, fenceToken: String!, observation: JSONString!, signature: String!): AppendProviderDeployment
+  putTranslationPolicyVersion(expectedRevision: Int, optionalLocales: [String]!, requiredLocales: [String]!, siteUuid: String!, staleAfterHours: Int): PutTranslationPolicyVersion
+  putArtifact(content: String!, generatedFromContentVersionUuids: [String]!, generatedFromPolicyUuid: String, kind: String!, locale: String, siteUuid: String!): PutArtifact
+  createAnalyticsConnection(credentialRef: String!, duplicateWindowHours: Int, mappingNotes: JSONString, propertyRef: String!, siteUuid: String!, source: String!): CreateAnalyticsConnection
+  recordMetricsSnapshot(analyticsConnectionUuid: String!, complete: Boolean!, data: JSONString!, missingSources: [String]!, siteUuid: String!, source: String!, timezone: String!, windowEnd: DateTime, windowStart: DateTime): RecordMetricsSnapshot
 }
 
 type CreateTenant {
@@ -605,6 +715,29 @@ type CompleteDeployRun {
 
 type AppendProviderDeployment {
   providerDeployment: ProviderDeploymentType
+  replayed: Boolean
+  error: EngineErrorType
+}
+
+type PutTranslationPolicyVersion {
+  translationPolicyVersion: TranslationPolicyVersionType
+  error: EngineErrorType
+}
+
+type PutArtifact {
+  artifact: ArtifactType
+  replayed: Boolean
+  error: EngineErrorType
+}
+
+type CreateAnalyticsConnection {
+  analyticsConnection: AnalyticsConnectionType
+  replayed: Boolean
+  error: EngineErrorType
+}
+
+type RecordMetricsSnapshot {
+  metricsSnapshot: MetricsSnapshotType
   replayed: Boolean
   error: EngineErrorType
 }

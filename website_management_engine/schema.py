@@ -22,6 +22,11 @@ from .mutations.assistant_session import (
 from .mutations.create_site import CreateSite
 from .mutations.create_tenant import CreateTenant
 from .mutations.create_content_version import CreateContentVersion
+from .mutations.locales_seo import PutArtifact, PutTranslationPolicyVersion
+from .mutations.measurement import (
+    CreateAnalyticsConnection,
+    RecordMetricsSnapshot,
+)
 from .mutations.import_shadow_content import ImportShadowContent
 from .mutations.lead_handoff import (
     PrepareLeadHandoff,
@@ -98,6 +103,18 @@ from .types.release import (
     DeployRunListType,
     ProviderDeploymentType,
 )
+from .types.locales_seo import (
+    ArtifactListType,
+    ArtifactType,
+    TranslationPolicyVersionListType,
+    TranslationPolicyVersionType,
+)
+from .types.measurement import (
+    AnalyticsConnectionListType,
+    AnalyticsConnectionType,
+    MetricsSnapshotListType,
+    MetricsSnapshotType,
+)
 
 
 def type_class():
@@ -126,6 +143,14 @@ def type_class():
         DeployRunType,
         DeployRunListType,
         ProviderDeploymentType,
+        ArtifactType,
+        ArtifactListType,
+        MetricsSnapshotType,
+        MetricsSnapshotListType,
+        AnalyticsConnectionType,
+        AnalyticsConnectionListType,
+        TranslationPolicyVersionType,
+        TranslationPolicyVersionListType,
     ]
 
 class Query(ObjectType):
@@ -212,6 +237,30 @@ class Query(ObjectType):
         page_number=Int(required=False),
         limit=Int(required=False),
     )
+    translation_policy_for_site = Field(
+        TranslationPolicyVersionType,
+        site_uuid=String(required=True),
+    )
+    artifact_list = Field(
+        ArtifactListType,
+        site_uuid=String(required=False),
+        kind=String(required=False),
+        page_number=Int(required=False),
+        limit=Int(required=False),
+    )
+    analytics_connection_list = Field(
+        AnalyticsConnectionListType,
+        site_uuid=String(required=False),
+        page_number=Int(required=False),
+        limit=Int(required=False),
+    )
+    metrics_snapshot_list = Field(
+        MetricsSnapshotListType,
+        site_uuid=String(required=False),
+        source=String(required=False),
+        page_number=Int(required=False),
+        limit=Int(required=False),
+    )
 
     def resolve_ping(self, info: ResolveInfo) -> str:
         return "pong"
@@ -272,6 +321,23 @@ class Query(ObjectType):
 
     def resolve_deploy_runs_by_manifest(self, info: ResolveInfo, **kwargs: Any):
         return resolve_deploy_runs_by_manifest(info, **kwargs)
+    def resolve_translation_policy_for_site(
+        self, info: ResolveInfo, **kwargs: Any
+    ):
+        return resolve_translation_policy_for_site(info, **kwargs)
+
+    def resolve_artifact_list(self, info: ResolveInfo, **kwargs: Any):
+        return resolve_artifact_list(info, **kwargs)
+
+    def resolve_analytics_connection_list(
+        self, info: ResolveInfo, **kwargs: Any
+    ):
+        return resolve_analytics_connection_list(info, **kwargs)
+
+    def resolve_metrics_snapshot_list(
+        self, info: ResolveInfo, **kwargs: Any
+    ):
+        return resolve_metrics_snapshot_list(info, **kwargs)
 
 
 class Mutations(ObjectType):
@@ -294,6 +360,10 @@ class Mutations(ObjectType):
     renew_deploy_lease = RenewDeployLease.Field()
     complete_deploy_run = CompleteDeployRun.Field()
     append_provider_deployment = AppendProviderDeployment.Field()
+    put_translation_policy_version = PutTranslationPolicyVersion.Field()
+    put_artifact = PutArtifact.Field()
+    create_analytics_connection = CreateAnalyticsConnection.Field()
+    record_metrics_snapshot = RecordMetricsSnapshot.Field()
 
 
 

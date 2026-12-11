@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 """SQLAlchemy model package: importing registers all tables' metadata."""
 from .assistant_config_version import AssistantConfigVersionModel
+from .analytics_connection import AnalyticsConnectionModel
+from .artifact import ArtifactModel
+from .translation_policy import TranslationPolicyVersionModel
 from .assistant_session import AssistantSessionModel
 from .approval_decision import ApprovalDecisionModel
 from .content_collection import ContentCollectionModel
@@ -21,6 +24,7 @@ from .release_manifest import ReleaseManifestModel
 from .release_item import ReleaseItemModel
 from .webhook_receipt import WebhookReceiptModel
 from .lead_handoff import LeadHandoffModel
+from .metrics_snapshot import MetricsSnapshotModel
 from .marketing_connection import MarketingConnectionModel
 from .monitoring_event import MonitoringEventModel
 from .operation_attempt import OperationAttemptModel
@@ -60,5 +64,9 @@ __all__ = [
     "DeployRunModel",
     "ProviderDeploymentModel",
     "WebhookReceiptModel",
+    "MetricsSnapshotModel",
+    "AnalyticsConnectionModel",
+    "ArtifactModel",
+    "TranslationPolicyVersionModel",
     "CheckRunModel",
 ]

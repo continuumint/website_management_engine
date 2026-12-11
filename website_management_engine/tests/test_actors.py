@@ -160,6 +160,11 @@ def test_frozen_mutation_names_complete():
             "renewDeployLease",
             "completeDeployRun",
             "appendProviderDeployment",
+            # E-07 locales/measurement (additive to the frozen surface).
+            "putTranslationPolicyVersion",
+            "putArtifact",
+            "createAnalyticsConnection",
+            "recordMetricsSnapshot",
         }
     )
 

@@ -1,6 +1,10 @@
 # -*- coding: utf-8 -*-
 """Per-entity PostgreSQL repositories."""
 from .assistant_config_version_repo import AssistantConfigVersionPGRepository
+from .analytics_connection_repo import AnalyticsConnectionPGRepository
+from .artifact_repo import ArtifactPGRepository
+from .metrics_snapshot_repo import MetricsSnapshotPGRepository
+from .translation_policy_repo import TranslationPolicyPGRepository
 from .assistant_session_repo import AssistantSessionPGRepository
 from .approval_decision_repo import ApprovalDecisionPGRepository
 from .content_collection_repo import ContentCollectionPGRepository
@@ -58,6 +62,10 @@ _REPOSITORY_CLASSES = (
     DeployRunPGRepository,
     ProviderDeploymentPGRepository,
     WebhookReceiptPGRepository,
+    TranslationPolicyPGRepository,
+    ArtifactPGRepository,
+    AnalyticsConnectionPGRepository,
+    MetricsSnapshotPGRepository,
 )
 
 
