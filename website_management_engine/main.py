@@ -106,7 +106,7 @@ class WebsiteManagementEngine(Graphql):
         partition_key = params["context"]["partition_key"]
         if Config.DB_BACKEND == "postgresql":
             Config._set_rls_context(partition_key)
-        return self.execute(build_graphql_schema(), **params)
+        return self.execute(self.build_graphql_schema(), **params)
 
     @staticmethod
     def build_graphql_schema() -> Schema:
