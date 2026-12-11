@@ -13,6 +13,13 @@ from .locale_content import LocaleContentModel
 from .media_asset import MediaAssetModel
 from .teaser import TeaserModel
 from .base import Base, normalize_row, new_uuid, prefixed_table
+from .check_run import CheckRunModel
+from .deployment_target import DeploymentTargetModel
+from .deploy_run import DeployRunModel
+from .provider_deployment import ProviderDeploymentModel
+from .release_manifest import ReleaseManifestModel
+from .release_item import ReleaseItemModel
+from .webhook_receipt import WebhookReceiptModel
 from .lead_handoff import LeadHandoffModel
 from .marketing_connection import MarketingConnectionModel
 from .monitoring_event import MonitoringEventModel
@@ -47,4 +54,11 @@ __all__ = [
     "LocaleContentModel",
     "MediaAssetModel",
     "TeaserModel",
+    "DeploymentTargetModel",
+    "ReleaseManifestModel",
+    "ReleaseItemModel",
+    "DeployRunModel",
+    "ProviderDeploymentModel",
+    "WebhookReceiptModel",
+    "CheckRunModel",
 ]

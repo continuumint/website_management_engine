@@ -43,6 +43,19 @@ from .queries.content_version import (
     resolve_content_document_versions_by_document,
 )
 from .queries.decision_request import resolve_decision_request_list
+from .mutations.release import (
+    FreezeReleaseManifest,
+    BeginDeployRun,
+    RenewDeployLease,
+    CompleteDeployRun,
+    AppendProviderDeployment,
+)
+from .queries.release import (
+    resolve_release_manifest,
+    resolve_release_manifest_list,
+    resolve_release_items_by_manifest,
+    resolve_deploy_runs_by_manifest,
+)
 from .queries.lead_handoff import (
     resolve_lead_handoff,
     resolve_lead_handoff_list,
@@ -76,6 +89,15 @@ from .types.marketing_connection import (
 )
 from .types.site import SiteListType, SiteType
 from .types.state_transition import StateTransitionListType
+from .types.release import (
+    ReleaseManifestType,
+    ReleaseManifestListType,
+    ReleaseItemType,
+    ReleaseItemListType,
+    DeployRunType,
+    DeployRunListType,
+    ProviderDeploymentType,
+)
 
 
 def type_class():
@@ -97,6 +119,13 @@ def type_class():
         ContentVersionListType,
         DecisionRequestType,
         DecisionRequestListType,
+        ReleaseManifestType,
+        ReleaseManifestListType,
+        ReleaseItemType,
+        ReleaseItemListType,
+        DeployRunType,
+        DeployRunListType,
+        ProviderDeploymentType,
     ]
 
 class Query(ObjectType):
@@ -164,6 +193,25 @@ class Query(ObjectType):
         page_number=Int(required=False),
         limit=Int(required=False),
     )
+    release_manifest = Field(ReleaseManifestType, manifest_uuid=ID(required=True))
+    release_manifest_list = Field(
+        ReleaseManifestListType,
+        status=String(required=False),
+        page_number=Int(required=False),
+        limit=Int(required=False),
+    )
+    release_items_by_manifest = Field(
+        ReleaseItemListType,
+        manifest_uuid=ID(required=True),
+        page_number=Int(required=False),
+        limit=Int(required=False),
+    )
+    deploy_runs_by_manifest = Field(
+        DeployRunListType,
+        manifest_uuid=ID(required=True),
+        page_number=Int(required=False),
+        limit=Int(required=False),
+    )
 
     def resolve_ping(self, info: ResolveInfo) -> str:
         return "pong"
@@ -213,6 +261,18 @@ class Query(ObjectType):
     def resolve_decision_request_list(self, info: ResolveInfo, **kwargs: Any):
         return resolve_decision_request_list(info, **kwargs)
 
+    def resolve_release_manifest(self, info: ResolveInfo, **kwargs: Any):
+        return resolve_release_manifest(info, **kwargs)
+
+    def resolve_release_manifest_list(self, info: ResolveInfo, **kwargs: Any):
+        return resolve_release_manifest_list(info, **kwargs)
+
+    def resolve_release_items_by_manifest(self, info: ResolveInfo, **kwargs: Any):
+        return resolve_release_items_by_manifest(info, **kwargs)
+
+    def resolve_deploy_runs_by_manifest(self, info: ResolveInfo, **kwargs: Any):
+        return resolve_deploy_runs_by_manifest(info, **kwargs)
+
 
 class Mutations(ObjectType):
     create_tenant = CreateTenant.Field()
@@ -229,6 +289,11 @@ class Mutations(ObjectType):
     import_shadow_content = ImportShadowContent.Field()
     request_content_review = RequestContentReview.Field()
     record_content_decision = RecordContentDecision.Field()
+    freeze_release_manifest = FreezeReleaseManifest.Field()
+    begin_deploy_run = BeginDeployRun.Field()
+    renew_deploy_lease = RenewDeployLease.Field()
+    complete_deploy_run = CompleteDeployRun.Field()
+    append_provider_deployment = AppendProviderDeployment.Field()
 
 
 

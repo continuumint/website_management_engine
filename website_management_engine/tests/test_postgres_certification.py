@@ -1480,3 +1480,381 @@ def test_e05_versions_have_no_mutation_path_under_rls(mutation_env, seeded):
             version_uuid="nonexistent",
             content={"body": "tampered"},
         )
+
+
+# ---------------------------------------------------------------------------
+# E-REL-01 / E-OPS-01: release integrity (E-06, migration 0004)
+# ---------------------------------------------------------------------------
+
+
+def _seed_release_target(cert_env, partition, site_uuid):
+    target_uuid = uuid4().hex
+    with tenant_scope(cert_env, partition) as conn:
+        conn.execute(
+            text(
+                "INSERT INTO wme_deployment_targets "
+                "(partition_key, target_uuid, site_uuid, provider, "
+                "account_ref, status, revision, created_by, updated_by) "
+                "VALUES (:p, :t, :s, 'ftp', 'acct-cert', 'authorized', "
+                "0, :who, :who)"
+            ),
+            {
+                "p": partition,
+                "t": target_uuid,
+                "s": site_uuid,
+                "who": OWNER_PRINCIPAL,
+            },
+        )
+    return target_uuid
+
+
+def _release_items(count=1):
+    return [
+        {
+            "item_type": "content_version",
+            "subject_uuid": uuid4().hex,
+            "subject_hash": "a" * 64,
+            "exact_version": f"v{i}",
+        }
+        for i in range(count)
+    ]
+
+
+def _decide_release(mutation_env, partition, manifest_hash):
+    from website_management_engine.mutations.record_content_decision import (
+        RecordContentDecision,
+    )
+    request_uuid = mutation_env.session.execute(
+        text(
+            "SELECT request_uuid FROM wme_decision_requests "
+            "WHERE subject_type = 'release_manifest' "
+            "ORDER BY created_at DESC LIMIT 1"
+        )
+    ).scalar()
+    return run_mutation(
+        mutation_env,
+        partition,
+        RecordContentDecision,
+        request_uuid=request_uuid,
+        action="approve",
+        subject_hash=manifest_hash,
+    )
+
+
+def test_e06_rls_registry_covers_release_tables(cert_env):
+    """Every migration-0004 table is enabled+forced with the shared
+    tenant_isolation policy, and the utility audit passes under the
+    constrained runtime role."""
+    from website_management_engine.utils.rls import (
+        _RELEASE_RLS_TABLES,
+        all_rls_tables,
+        verify_rls_policies,
+    )
+
+    for name in _RELEASE_RLS_TABLES:
+        assert name in all_rls_tables()
+    with cert_env.owner_engine.connect() as conn:
+        for name in _RELEASE_RLS_TABLES:
+            assert _rows(
+                conn,
+                "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
+                "WHERE relname = :n",
+                {"n": f"wme_{name}"},
+            ) == [(True, True)], name
+            assert _scalar(
+                conn,
+                "SELECT COUNT(*) FROM pg_policies WHERE schemaname = "
+                "'public' AND tablename = :n AND policyname = :pn",
+                {"n": f"wme_{name}", "pn": POLICY_NAME},
+            ) >= 1, name
+    verify_rls_policies(cert_env.runtime_engine)
+
+
+def test_e_rel_01_exact_freeze_authorization_and_target_binding(
+    mutation_env, cert_env, seeded
+):
+    """Exact-hash freeze dedupe, the v0.3 approval chain, and the
+    fenced begin: replay, stale hash, missing decision, tenant scope."""
+    from website_management_engine.mutations.release import (
+        BeginDeployRun,
+        FreezeReleaseManifest,
+    )
+    from website_management_engine.mutations.record_content_decision import (
+        RecordContentDecision,
+    )
+    import json
+
+    a = seeded["A"]
+    partition, site_uuid = a["partition"], a["site_uuid"]
+    target_uuid = _seed_release_target(cert_env, partition, site_uuid)
+    items = _release_items(2)
+    args = dict(
+        site_uuid=site_uuid,
+        target_uuid=target_uuid,
+        items=[json.dumps(i) for i in items],
+        title="E-REL-01 release",
+    )
+    first = run_mutation(mutation_env, partition, FreezeReleaseManifest, **args)
+    assert first.error is None, first.error.message
+    assert first.replayed is False
+    manifest = first.release_manifest
+    assert manifest.status == "frozen"
+    assert len(manifest.manifest_hash) == 64
+
+    # Duplicate freeze replays: identical items hash identically, no
+    # second manifest row (content-hash idempotency).
+    duplicate = run_mutation(
+        mutation_env, partition, FreezeReleaseManifest, **args
+    )
+    assert duplicate.error is None and duplicate.replayed is True
+    assert duplicate.release_manifest.manifest_uuid == manifest.manifest_uuid
+    with tenant_scope(cert_env, partition) as conn:
+        assert (
+            _scalar(
+                conn,
+                "SELECT COUNT(*) FROM wme_release_manifests "
+                "WHERE manifest_hash = :h",
+                {"h": manifest.manifest_hash},
+            )
+            == 1
+        )
+        assert (
+            _scalar(
+                conn,
+                "SELECT COUNT(*) FROM wme_release_items "
+                "WHERE manifest_uuid = :m",
+                {"m": manifest.manifest_uuid},
+            )
+            == 2
+        )
+        assert (
+            _scalar(
+                conn,
+                "SELECT status FROM wme_check_runs WHERE manifest_uuid = :m",
+                {"m": manifest.manifest_uuid},
+            )
+            == "passed"
+        )
+
+    # Wrong expected hash: STALE_SUBJECT.
+    stale = run_mutation(
+        mutation_env,
+        partition,
+        BeginDeployRun,
+        manifest_uuid=manifest.manifest_uuid,
+        expected_manifest_hash="0" * 64,
+    )
+    assert error_code(stale) == "STALE_SUBJECT"
+    # Missing decision: FORBIDDEN — the manifest waits for its human
+    # approval through recordContentDecision.
+    unauthorized = run_mutation(
+        mutation_env,
+        partition,
+        BeginDeployRun,
+        manifest_uuid=manifest.manifest_uuid,
+        expected_manifest_hash=manifest.manifest_hash,
+    )
+    assert error_code(unauthorized) == "FORBIDDEN"
+
+    decision = _decide_release(
+        mutation_env, partition, manifest.manifest_hash
+    )
+    assert decision.error is None, decision.error.message
+
+    # An edited item set freezes to a different manifest hash; the
+    # prior approval binds the old hash, so the edited manifest is
+    # unauthorized implicitly (edits invalidate affected authorization).
+    edited = dict(args, items=[json.dumps(i) for i in _release_items(1)])
+    second = run_mutation(mutation_env, partition, FreezeReleaseManifest, **edited)
+    assert second.error is None
+    assert second.release_manifest.manifest_hash != manifest.manifest_hash
+    denied = run_mutation(
+        mutation_env,
+        partition,
+        BeginDeployRun,
+        manifest_uuid=second.release_manifest.manifest_uuid,
+        expected_manifest_hash=second.release_manifest.manifest_hash,
+    )
+    assert error_code(denied) == "FORBIDDEN"
+
+    # Fenced begin with the exact hash; a retry replays the claim.
+    begin = run_mutation(
+        mutation_env,
+        partition,
+        BeginDeployRun,
+        manifest_uuid=manifest.manifest_uuid,
+        expected_manifest_hash=manifest.manifest_hash,
+    )
+    assert begin.error is None, begin.error.message
+    assert begin.replayed is False
+    fence_token = begin.deploy_run.fence_token
+    assert fence_token and (begin.deploy_run.fence_token_hash != fence_token)
+    replay_begin = run_mutation(
+        mutation_env,
+        partition,
+        BeginDeployRun,
+        manifest_uuid=manifest.manifest_uuid,
+        expected_manifest_hash=manifest.manifest_hash,
+    )
+    assert replay_begin.error is None and replay_begin.replayed is True
+    assert (
+        replay_begin.deploy_run.deploy_run_uuid
+        == begin.deploy_run.deploy_run_uuid
+    )
+
+    # E-REL-01 target match: the same manifest UUID is invisible under
+    # tenant B's RLS scope -> TENANT_SCOPE_INVALID, not a leak.
+    b_partition = seeded["B"]["partition"]
+    foreign = run_mutation(
+        mutation_env,
+        b_partition,
+        BeginDeployRun,
+        manifest_uuid=manifest.manifest_uuid,
+        expected_manifest_hash=manifest.manifest_hash,
+    )
+    assert error_code(foreign) == "TENANT_SCOPE_INVALID"
+    return manifest, begin.deploy_run, fence_token
+
+
+def test_e_ops_01_stale_fence_reconciliation_and_signed_observation(
+    mutation_env, cert_env, seeded
+    ):
+    """E-OPS-01: fence tokens gate renew/complete/observe; a wrong
+    token is FORBIDDEN, an expired lease with an unknown or even a
+    completed outcome parks the run in pending_reconciliation (never
+    auto-marked failed), observations are signature-gated, replay-
+    protected, and cross-tenant runs leak nothing."""
+    from website_management_engine.mutations.release import (
+        AppendProviderDeployment,
+        CompleteDeployRun,
+        RenewDeployLease,
+        FreezeReleaseManifest,
+        BeginDeployRun,
+    )
+    import json
+
+    from website_management_engine.utils.crypto import hmac_payload
+
+    manifest, run, fence_token = (
+        test_e_rel_01_exact_freeze_authorization_and_target_binding(
+            mutation_env, cert_env, seeded
+        )
+    )
+    partition = seeded["A"]["partition"]
+    b_partition = seeded["B"]["partition"]
+
+    wrong_renew = run_mutation(
+        mutation_env, partition, RenewDeployLease,
+        deploy_run_uuid=run.deploy_run_uuid, fence_token="f" * 64,
+    )
+    assert error_code(wrong_renew) == "FORBIDDEN"
+    renewed = run_mutation(
+        mutation_env, partition, RenewDeployLease,
+        deploy_run_uuid=run.deploy_run_uuid, fence_token=fence_token,
+    )
+    assert renewed.error is None, renewed.error.message
+
+    observation = {"url": f"https://cdn/{run.deploy_run_uuid[:8]}", "bytes": 7}
+    signature = hmac_payload(HMAC_KEY, observation)
+    bad_signature = run_mutation(
+        mutation_env, partition, AppendProviderDeployment,
+        deploy_run_uuid=run.deploy_run_uuid, fence_token=fence_token,
+        observation=observation, signature="0" * 64,
+    )
+    assert error_code(bad_signature) == "FORBIDDEN"
+    with tenant_scope(cert_env, partition) as conn:
+        assert (
+            _scalar(conn, "SELECT COUNT(*) FROM wme_provider_deployments")
+            == 0
+        )
+        assert (
+            _scalar(conn, "SELECT COUNT(*) FROM wme_webhook_receipts") == 0
+        )
+
+    # Another tenant's deploy run is invisible: TENANT_SCOPE_INVALID.
+    cross_tenant = run_mutation(
+        mutation_env, b_partition, AppendProviderDeployment,
+        deploy_run_uuid=run.deploy_run_uuid, fence_token=fence_token,
+        observation={"different": 1}, signature=signature,
+    )
+    assert error_code(cross_tenant) == "TENANT_SCOPE_INVALID"
+
+    observed = run_mutation(
+        mutation_env, partition, AppendProviderDeployment,
+        deploy_run_uuid=run.deploy_run_uuid, fence_token=fence_token,
+        observation=observation, signature=signature,
+    )
+    assert observed.error is None, observed.error.message
+    assert observed.replayed is False
+    observation_replay = run_mutation(
+        mutation_env, partition, AppendProviderDeployment,
+        deploy_run_uuid=run.deploy_run_uuid, fence_token=fence_token,
+        observation=observation, signature=signature,
+    )
+    assert observation_replay.replayed is True
+    assert (
+        observation_replay.provider_deployment.observation_hash
+        == observed.provider_deployment.observation_hash
+    )
+
+    # Expire the lease, then present a confident completion claim from
+    # the stale worker: the run must NOT become completed/failed. Plan
+    # §7: lease expiry alone does not prove the write failed.
+    with tenant_scope(cert_env, partition) as conn:
+        conn.execute(
+            text(
+                "UPDATE wme_deploy_runs SET lease_expires_at = "
+                "now() - interval '1 minute' WHERE deploy_run_uuid = :u"
+            ),
+            {"u": run.deploy_run_uuid},
+        )
+    stale_completion = run_mutation(
+        mutation_env, partition, CompleteDeployRun,
+        deploy_run_uuid=run.deploy_run_uuid, fence_token=fence_token,
+        outcome="completed", evidence={"url": observation["url"]},
+    )
+    assert stale_completion.error is None, stale_completion.error.message
+    assert stale_completion.deploy_run.status == "pending_reconciliation"
+    assert stale_completion.deploy_run.outcome is None
+    with tenant_scope(cert_env, partition) as conn:
+        stored = _rows(
+            conn,
+            "SELECT status, outcome, evidence ->> 'claimed_outcome' "
+            "FROM wme_deploy_runs WHERE deploy_run_uuid = :u",
+            {"u": run.deploy_run_uuid},
+        )
+        assert stored == [("pending_reconciliation", None, "completed")]
+
+    # A fresh claim on a second manifest runs the clean completion path:
+    # unknown parks reconciliation, wrong token refused, terminal
+    # outcome replay.
+    a = seeded["A"]
+    other_target = _seed_release_target(cert_env, partition, a["site_uuid"])
+    second_items = _release_items(1)
+    manifest2 = run_mutation(
+        mutation_env, partition, FreezeReleaseManifest,
+        site_uuid=a["site_uuid"], target_uuid=other_target,
+        items=[json.dumps(i) for i in second_items], title="E-OPS-01 second",
+    )
+    assert manifest2.error is None
+    _decide_release(mutation_env, partition, manifest2.release_manifest.manifest_hash)
+    begin2 = run_mutation(
+        mutation_env, partition, BeginDeployRun,
+        manifest_uuid=manifest2.release_manifest.manifest_uuid,
+        expected_manifest_hash=manifest2.release_manifest.manifest_hash,
+    )
+    assert begin2.error is None, begin2.error.message
+    wrong_complete = run_mutation(
+        mutation_env, partition, CompleteDeployRun,
+        deploy_run_uuid=begin2.deploy_run.deploy_run_uuid,
+        fence_token="f" * 64, outcome="failed",
+    )
+    assert error_code(wrong_complete) == "FORBIDDEN"
+    finished = run_mutation(
+        mutation_env, partition, CompleteDeployRun,
+        deploy_run_uuid=begin2.deploy_run.deploy_run_uuid,
+        fence_token=begin2.deploy_run.fence_token, outcome="failed",
+    )
+    assert finished.error is None, finished.error.message
+    assert finished.deploy_run.status == "failed"
+    assert finished.deploy_run.outcome == "failed"

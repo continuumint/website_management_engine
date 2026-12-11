@@ -286,6 +286,99 @@ type DecisionRequestListType {
   decisionRequestList: [DecisionRequestType]
 }
 
+type ReleaseManifestType {
+  partitionKey: String
+  manifestUuid: String
+  siteUuid: String
+  targetUuid: String
+  title: String
+  status: String
+  manifestHash: String
+  itemCount: Int
+  frozenBy: String
+  frozenAt: DateTime
+  revision: Int
+  createdBy: String
+  createdAt: DateTime
+  updatedBy: String
+  updatedAt: DateTime
+}
+
+type ReleaseManifestListType {
+  pageSize: Int
+  pageNumber: Int
+  total: Int
+  releaseManifestList: [ReleaseManifestType]
+}
+
+type ReleaseItemType {
+  partitionKey: String
+  itemUuid: String
+  manifestUuid: String
+  itemIndex: Int
+  itemType: String
+  subjectUuid: String
+  subjectHash: String
+  exactVersion: String
+  revision: Int
+  createdBy: String
+  createdAt: DateTime
+  updatedBy: String
+  updatedAt: DateTime
+}
+
+type ReleaseItemListType {
+  pageSize: Int
+  pageNumber: Int
+  total: Int
+  releaseItemList: [ReleaseItemType]
+}
+
+type DeployRunType {
+  partitionKey: String
+  deployRunUuid: String
+  manifestUuid: String
+  siteUuid: String
+  targetUuid: String
+  manifestHash: String
+  status: String
+  outcome: String
+  evidence: JSONString
+  fenceToken: String
+  fenceTokenHash: String
+  leaseSeconds: Int
+  leaseExpiresAt: DateTime
+  startedBy: String
+  startedAt: DateTime
+  completedAt: DateTime
+  revision: Int
+  createdBy: String
+  createdAt: DateTime
+  updatedBy: String
+  updatedAt: DateTime
+}
+
+type DeployRunListType {
+  pageSize: Int
+  pageNumber: Int
+  total: Int
+  deployRunList: [DeployRunType]
+}
+
+type ProviderDeploymentType {
+  partitionKey: String
+  providerUuid: String
+  deployRunUuid: String
+  observationHash: String
+  observation: JSONString
+  signature: String
+  revision: Int
+  createdBy: String
+  createdAt: DateTime
+  updatedBy: String
+  updatedAt: DateTime
+}
+
 type Query {
   ping: String
   siteReadiness(siteId: ID!): SiteReadinessType
@@ -300,6 +393,10 @@ type Query {
   contentDocumentList(siteUuid: String, documentType: String, pageNumber: Int, limit: Int): ContentDocumentListType
   contentDocumentVersionsByDocument(documentUuid: ID!, pageNumber: Int, limit: Int): ContentVersionListType
   decisionRequestList(status: String, pageNumber: Int, limit: Int): DecisionRequestListType
+  releaseManifest(manifestUuid: ID!): ReleaseManifestType
+  releaseManifestList(status: String, pageNumber: Int, limit: Int): ReleaseManifestListType
+  releaseItemsByManifest(manifestUuid: ID!, pageNumber: Int, limit: Int): ReleaseItemListType
+  deployRunsByManifest(manifestUuid: ID!, pageNumber: Int, limit: Int): DeployRunListType
 }
 
 type Mutations {
@@ -317,6 +414,11 @@ type Mutations {
   importShadowContent(documents: [JSONString]!, pinnedCommit: String!, siteUuid: String!, sourceHash: String!, sourceRef: String, sourceType: String): ImportShadowContent
   requestContentReview(requestType: String, subjectType: String, subjectUuid: String!): RequestContentReview
   recordContentDecision(action: String!, approvedBy: String, destination: String, expectedRevision: Int, requestUuid: String!, subjectHash: String!): RecordContentDecision
+  freezeReleaseManifest(items: [String]!, siteUuid: String!, targetUuid: String!, title: String!): FreezeReleaseManifest
+  beginDeployRun(expectedManifestHash: String!, manifestUuid: ID!): BeginDeployRun
+  renewDeployLease(deployRunUuid: ID!, fenceToken: String!): RenewDeployLease
+  completeDeployRun(deployRunUuid: ID!, evidence: JSONString, fenceToken: String!, outcome: String!): CompleteDeployRun
+  appendProviderDeployment(deployRunUuid: ID!, fenceToken: String!, observation: JSONString!, signature: String!): AppendProviderDeployment
 }
 
 type CreateTenant {
@@ -477,4 +579,32 @@ type ApprovalDecisionType {
   createdAt: DateTime
   updatedBy: String
   updatedAt: DateTime
+}
+
+type FreezeReleaseManifest {
+  releaseManifest: ReleaseManifestType
+  replayed: Boolean
+  error: EngineErrorType
+}
+
+type BeginDeployRun {
+  deployRun: DeployRunType
+  replayed: Boolean
+  error: EngineErrorType
+}
+
+type RenewDeployLease {
+  deployRun: DeployRunType
+  error: EngineErrorType
+}
+
+type CompleteDeployRun {
+  deployRun: DeployRunType
+  error: EngineErrorType
+}
+
+type AppendProviderDeployment {
+  providerDeployment: ProviderDeploymentType
+  replayed: Boolean
+  error: EngineErrorType
 }

@@ -13,6 +13,13 @@ from .locale_content_repo import LocaleContentPGRepository
 from .media_asset_repo import MediaAssetPGRepository
 from .teaser_repo import TeaserPGRepository
 from .lead_handoff_repo import LeadHandoffPGRepository
+from .deployment_target_repo import DeploymentTargetPGRepository
+from .check_run_repo import CheckRunPGRepository
+from .deploy_run_repo import DeployRunPGRepository
+from .provider_deployment_repo import ProviderDeploymentPGRepository
+from .release_manifest_repo import ReleaseManifestPGRepository
+from .release_item_repo import ReleaseItemPGRepository
+from .webhook_receipt_repo import WebhookReceiptPGRepository
 from .marketing_connection_repo import MarketingConnectionPGRepository
 from .monitoring_event_repo import MonitoringEventPGRepository
 from .operation_attempt_repo import OperationAttemptPGRepository
@@ -44,6 +51,13 @@ _REPOSITORY_CLASSES = (
     LocaleContentPGRepository,
     MediaAssetPGRepository,
     TeaserPGRepository,
+    DeploymentTargetPGRepository,
+    ReleaseManifestPGRepository,
+    ReleaseItemPGRepository,
+    CheckRunPGRepository,
+    DeployRunPGRepository,
+    ProviderDeploymentPGRepository,
+    WebhookReceiptPGRepository,
 )
 
 

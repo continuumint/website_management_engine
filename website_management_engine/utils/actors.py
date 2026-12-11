@@ -46,6 +46,13 @@ ALL_MUTATIONS: FrozenSet[str] = frozenset(
         "importShadowContent",
         "requestContentReview",
         "recordContentDecision",
+        # E-06 release integrity (migration 0004): freeze is the
+        # authoring step; deploy operations are fenced runtime work.
+        "freezeReleaseManifest",
+        "beginDeployRun",
+        "renewDeployLease",
+        "completeDeployRun",
+        "appendProviderDeployment",
     }
 )
 
@@ -84,12 +91,19 @@ AGENT_ALLOWED: FrozenSet[str] = frozenset(
         "putContentDraft",
         "importShadowContent",
         "requestContentReview",
+        # Fenced deploy workers and provider callbacks (E-06).
+        "beginDeployRun",
+        "renewDeployLease",
+        "completeDeployRun",
+        "appendProviderDeployment",
     }
 )
 SCHEDULER_ALLOWED: FrozenSet[str] = frozenset(
     {
         "expireAssistantSession",
         "reconcileLeadHandoff",
+        # Lease renewals are scheduler heartbeats (E-06).
+        "renewDeployLease",
     }
 )
 
@@ -105,6 +119,8 @@ ROLE_ALLOWED: Dict[str, FrozenSet[str]] = {
             "createContentVersion",
             "importShadowContent",
             "requestContentReview",
+            # Editors author release manifests; humans decide (E-06).
+            "freezeReleaseManifest",
         }
     ),
     APPROVER: frozenset(

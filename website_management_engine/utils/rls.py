@@ -63,6 +63,19 @@ _CONTENT_RLS_TABLES = (
     "human_actions",
 )
 
+# E-06 release integrity tables (migration 0004). Separate tuple as in
+# 0003: migrations 0002/0003 ran before these tables existed, and the
+# runtime audit covers all three sets.
+_RELEASE_RLS_TABLES = (
+    "deployment_targets",
+    "release_manifests",
+    "release_items",
+    "check_runs",
+    "deploy_runs",
+    "provider_deployments",
+    "webhook_receipts",
+)
+
 POLICY_NAME = "tenant_isolation"
 
 # ``Session.info`` key naming the partition the session's transactions
@@ -126,7 +139,7 @@ def set_rls_context(session: Any, partition_key: str) -> None:
 
 def all_rls_tables() -> tuple:
     """Every tenant table the runtime RLS audit must cover."""
-    return _RLS_TABLES + _CONTENT_RLS_TABLES
+    return _RLS_TABLES + _CONTENT_RLS_TABLES + _RELEASE_RLS_TABLES
 
 
 def apply_rls_tables(engine: Any, table_names: tuple) -> None:
@@ -170,7 +183,7 @@ def verify_rls_policies(engine: Any) -> None:
     from ..models.postgresql.base import prefixed_table
 
     with engine.connect() as conn:
-        for table_name in _RLS_TABLES + _CONTENT_RLS_TABLES:
+        for table_name in _RLS_TABLES + _CONTENT_RLS_TABLES + _RELEASE_RLS_TABLES:
             actual = prefixed_table(table_name)
             row = conn.execute(
                 text(
@@ -200,7 +213,7 @@ def verify_rls_policies(engine: Any) -> None:
 
 __all__ = [
     "_RLS_TABLES",
-    "_CONTENT_RLS_TABLES",
+    "_RELEASE_RLS_TABLES",
     "all_rls_tables",
     "POLICY_NAME",
     "_PARTITION_KEY_INFO",

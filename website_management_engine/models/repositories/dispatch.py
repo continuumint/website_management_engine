@@ -35,6 +35,13 @@ ENTITY_TYPES = (
     "import_batch",
     "decision_request",
     "approval_decision",
+    "deployment_target",
+    "release_manifest",
+    "release_item",
+    "check_run",
+    "deploy_run",
+    "provider_deployment",
+    "webhook_receipt",
     "human_action",
 )
 

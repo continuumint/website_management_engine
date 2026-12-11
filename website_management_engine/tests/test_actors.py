@@ -154,6 +154,12 @@ def test_frozen_mutation_names_complete():
             "importShadowContent",
             "requestContentReview",
             "recordContentDecision",
+            # E-06 release integrity (additive to the frozen surface).
+            "freezeReleaseManifest",
+            "beginDeployRun",
+            "renewDeployLease",
+            "completeDeployRun",
+            "appendProviderDeployment",
         }
     )
 
