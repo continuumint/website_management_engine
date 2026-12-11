@@ -52,11 +52,12 @@ class OutboxEventPGRepository(PGEntityRepository):
         unique constraint makes duplicate concurrent appends fail the
         transaction instead of double-emitting.
         """
-        subject_hash = content_hash(
-            {"subject_type": subject_type, "subject_uuid": subject_uuid}
+        dedupe_key, subject_hash, payload_hash = dedupe_key_for(
+            operation=operation,
+            subject_type=subject_type,
+            subject_uuid=subject_uuid,
+            payload=payload,
         )
-        payload_hash = content_hash(payload)
-        dedupe_key = f"{operation}#{subject_hash}#{payload_hash[:16]}"
         with session.begin_nested():
             existing = (
                 session.query(OutboxEventModel)
@@ -89,6 +90,45 @@ class OutboxEventPGRepository(PGEntityRepository):
             )
             session.add(row)
         return row
+
+    def exists_with_dedupe(
+        self,
+        *,
+        partition_key: str,
+        operation: str,
+        subject_type: str,
+        subject_uuid: str,
+        payload: dict,
+    ) -> bool:
+        """Whether this exact emit already exists (dedupe-aware check)."""
+        dedupe_key, _subject_hash, _payload_hash = dedupe_key_for(
+            operation=operation,
+            subject_type=subject_type,
+            subject_uuid=subject_uuid,
+            payload=payload,
+        )
+        return (
+            self._session()
+            .query(OutboxEventModel)
+            .filter(
+                OutboxEventModel.partition_key == partition_key,
+                OutboxEventModel.dedupe_key == dedupe_key,
+            )
+            .first()
+            is not None
+        )
+
+
+def dedupe_key_for(
+    *, operation: str, subject_type: str, subject_uuid: str, payload: dict
+) -> tuple:
+    """One dedupe scheme, shared by append and read paths."""
+    subject_hash = content_hash(
+        {"subject_type": subject_type, "subject_uuid": subject_uuid}
+    )
+    payload_hash = content_hash(payload)
+    dedupe_key = f"{operation}#{subject_hash}#{payload_hash[:16]}"
+    return dedupe_key, subject_hash, payload_hash
 
 
 __all__ = ["OutboxEventPGRepository"]

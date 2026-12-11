@@ -885,3 +885,261 @@ def test_no_contact_values_stored_after_handoff_prepared(
                         table,
                         rendered,
                     )
+
+
+# ---------------------------------------------------------------------------
+# E-03 pilot operations (S3-1/S3-2): siteReadiness projection under RLS,
+# paused jobs, and restart persistence. Appended by the E-03 wave.
+# The runtime role is the constrained scheduler: jobs run per-partition
+# with <app.tenant_id> set, so a job can never sweep across tenants.
+# ---------------------------------------------------------------------------
+
+E03_CAPABILITY_EVIDENCE = '{"capabilities": ["lead_intake_local_only"]}'
+
+
+def test_e03_readiness_projection_and_evidence_flip(cert_env, seeded, monkeypatch):
+    """siteReadiness derives every field from stored rows: recorded
+    evidence only, gates named when absent (plan §6)."""
+    partition = seeded["A"]["partition"]
+    data = seeded["A"]
+    session = cert_env.new_session()
+    monkeypatch.setattr(Config, "db_session", session, raising=False)
+    from website_management_engine.utils.rls import set_rls_context
+
+    set_rls_context(session, partition)
+    info = SimpleNamespace(context=_actor_context(partition))
+    try:
+        from website_management_engine.queries.site_readiness import (
+            resolve_site_readiness,
+        )
+
+        readiness = resolve_site_readiness(info, site_id=data["site_uuid"])
+        assert readiness.site_id == data["site_uuid"]
+        # The seed config version was never activated by put/activate:
+        # pointer set, recorded status <'active'> -> not active (draft).
+        assert readiness.config_version_state == "draft"
+        assert readiness.marketing_connection_state == "active"
+        # Seed recorded readiness_evidence = {} — certification is an
+        # explicit open gate, never a green default.
+        assert readiness.intake_certified is False
+        assert "marketing-intake-certification" in readiness.open_gates
+        assert "assistant-config-not-active" in readiness.open_gates
+        assert readiness.expired_sessions == 0
+        assert readiness.pending_reconciliations == 0
+        assert readiness.open_monitoring_events == 0
+        assert readiness.recent_failed_attempts == 0
+
+        # Record capability evidence (E-PII-01-safe: capability names
+        # only), then expire one session, then reproject.
+        with tenant_scope(cert_env, partition) as conn:
+            conn.execute(
+                text("UPDATE wme_marketing_connections SET readiness_evidence = CAST(:evid AS jsonb) WHERE partition_key = :p AND connection_uuid = :c"),
+                {"evid": E03_CAPABILITY_EVIDENCE, "p": partition, "c": data["connection_uuid"]},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO wme_assistant_sessions "
+                    "(partition_key, session_uuid, site_uuid, config_version_uuid, "
+                    "token_hash, owner_principal, status, expires_at, "
+                    "bounded_task_refs, revision, created_by, updated_by) "
+                    "VALUES (:p, :sess, :s, :c, :th, :owner, 'active', "
+                    "now() - interval '1 hour', '{}', 0, :who, :who)"
+                ),
+                {
+                    "p": partition,
+                    "sess": uuid4().hex,
+                    "s": data["site_uuid"],
+                    "c": data["config_version_uuid"],
+                    "th": hashlib.sha256(b"due-session").hexdigest(),
+                    "owner": OWNER_PRINCIPAL,
+                    "who": OWNER_PRINCIPAL,
+                },
+            )
+        fresh = resolve_site_readiness(info, site_id=data["site_uuid"])
+        assert fresh.intake_certified is True
+        assert "marketing-intake-certification" not in fresh.open_gates
+        assert fresh.expired_sessions == 1
+        # No PII ever surfaces: the projection exposes counts and names.
+        assert all(
+            isinstance(value, (int, str, list, bool))
+            for value in [
+                fresh.open_monitoring_events,
+                fresh.recent_failed_attempts,
+                fresh.expired_sessions,
+                fresh.pending_reconciliations,
+            ]
+        )
+    finally:
+        session.close()
+
+
+def test_e03_jobs_paused_by_default_and_reconciliation_drill(
+    cert_env, seeded, monkeypatch
+):
+    """Jobs are registered PAUSED; explicit invocation effects commit
+    and read back from a fresh session (stop-start semantics without a
+    container restart; live restart/restore with Marketing-local
+    evidence remains the E-03 exit gate)."""
+    from website_management_engine.rules import enabled_jobs
+    from website_management_engine.rules.receipt_reconciliation import (
+        reconcile_pending_handoffs,
+    )
+    from website_management_engine.rules.session_expiry import (
+        expire_due_sessions,
+    )
+    from website_management_engine.utils.rls import set_rls_context
+
+    assert list(enabled_jobs()) == []
+    partition = seeded["A"]["partition"]
+    data = seeded["A"]
+    # Drive the seeded Prepared handoff to PendingReconciliation
+    # through its guarded repository transition (as a crashed worker
+    # would leave it), under a real transaction.
+    session = cert_env.new_session()
+    monkeypatch.setattr(Config, "db_session", session, raising=False)
+    try:
+        from website_management_engine.models.repositories import get_repo
+
+        set_rls_context(session, partition)
+        handoff_row = get_repo("lead_handoff")._get_row(
+            partition, data["handoff_uuid"]
+        )
+        row, created = get_repo("lead_handoff").record_outcome(
+            session,
+            partition_key=partition,
+            handoff_uuid=data["handoff_uuid"],
+            target_state="Submitting",
+            remote_receipt_reference=None,
+            actor={
+                "principal": OWNER_PRINCIPAL,
+                "kind": "person",
+                "on_behalf_of": None,
+                "partition_key": partition,
+                "roles": ["operator"],
+            },
+        )
+        session.commit()
+        row, created = get_repo("lead_handoff").record_outcome(
+            session,
+            partition_key=partition,
+            handoff_uuid=data["handoff_uuid"],
+            target_state="PendingReconciliation",
+            remote_receipt_reference=None,
+            actor={
+                "principal": OWNER_PRINCIPAL,
+                "kind": "person",
+                "on_behalf_of": None,
+                "partition_key": partition,
+                "roles": ["operator"],
+            },
+        )
+        session.commit()
+
+        # Session expiry job: one committed invocation effect.
+        session = cert_env.new_session()
+        monkeypatch.setattr(Config, "db_session", session, raising=False)
+        set_rls_context(session, partition)
+        summary = expire_due_sessions(session=session)
+        # The seed session is not due (expires_at = now + 1h); the
+        # only due row is the session the projection test inserted.
+        assert summary["closed"] == 1
+
+        # Reconciliation sweep with a FIXTURE receipt lookup (the
+        # Marketing-certified lookup is the E-03 exit gate; the sweep
+        # is keyed by the ORIGINAL submission key and mints no new one).
+        def lookup(handoff, connection):
+            assert handoff["submission_key"].startswith("seed-submission-")
+            return {
+                "outcome": "received",
+                "remote_receipt_reference": "fixture-receipt-e03",
+            }
+
+        summary = reconcile_pending_handoffs(session=session, lookup=lookup)
+        assert summary == {
+            "reviewed": 1,
+            "received": 1,
+            "failed": 0,
+            "still_pending": 0,
+        }
+
+        # Restart persistence: a brand-new session over the same pool
+        # reads the committed state back (fresh transaction, fresh RLS
+        # context).
+        fresh = cert_env.new_session()
+        set_rls_context(fresh, partition)
+        handoff = get_repo("lead_handoff")._get_row(
+            partition, data["handoff_uuid"]
+        )
+        assert handoff.recovery_state == "Received"
+        assert handoff.remote_receipt_reference == "fixture-receipt-e03"
+        # Never re-minted: the original transport key survives.
+        assert handoff.submission_key == f"seed-submission-A"
+        fresh.close()
+
+        # Retention sweep against fixture receipts: seeded handoff is
+        # fresh (no terminal row past a window) — nothing flagged.
+        from website_management_engine.rules.handoff_retention import (
+            apply_handoff_retention,
+        )
+
+        session = cert_env.new_session()
+        set_rls_context(session, partition)
+        assert apply_handoff_retention(session=session)["flagged"] == 0
+    finally:
+        session.close()
+
+
+def test_e03_retention_flag_pii_free_and_idempotent(cert_env, seeded, monkeypatch):
+    """A terminal handoff past the tenant-pending default window emits
+    one deduped, PII-free outbox flag; reruns emit nothing new."""
+    from website_management_engine.rules.handoff_retention import (
+        apply_handoff_retention,
+    )
+    from website_management_engine.utils.rls import set_rls_context
+
+    partition = seeded["A"]["partition"]
+    data = seeded["A"]
+    session = cert_env.new_session()
+    monkeypatch.setattr(Config, "db_session", session, raising=False)
+    try:
+        with tenant_scope(cert_env, partition) as conn:
+            conn.execute(
+                text(
+                    "UPDATE wme_lead_handoffs SET updated_at = "
+                    "now() - interval '400 days' "
+                    "WHERE partition_key = :p AND handoff_uuid = :h"
+                ),
+                {"p": partition, "h": data["handoff_uuid"]},
+            )
+            assert (
+                _scalar(
+                    conn,
+                    "SELECT COUNT(*) FROM wme_outbox_events "
+                    "WHERE operation = 'lead_handoff.retention_window_open'",
+                )
+                == 0
+            )
+        from website_management_engine.models.repositories import get_repo
+
+        set_rls_context(session, partition)
+        summary = apply_handoff_retention(session=session)
+        assert summary == {"reviewed": 1, "flagged": 1}
+        session.commit()
+        # Idempotent rerun: the deduped sweep flags nothing new.
+        assert apply_handoff_retention(session=session)["flagged"] == 0
+        session.commit()
+        with tenant_scope(cert_env, partition) as conn:
+            events = _rows(
+                conn,
+                "SELECT payload FROM wme_outbox_events "
+                "WHERE operation = 'lead_handoff.retention_window_open'",
+            )
+            assert len(events) == 1
+            rendered = repr(tuple(events[0]))
+            # E-PII-01: identifiers and fingerprint only — no contact
+            # values are in the engine at all (verified above), and no
+            # email- or phone-shaped text reaches the flag payload.
+            assert EMAIL_VALUE_RE.search(rendered) is None
+            assert PHONE_VALUE_RE.search(rendered) is None
+    finally:
+        session.close()

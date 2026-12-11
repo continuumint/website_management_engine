@@ -72,6 +72,69 @@ class LeadHandoffPGRepository(PGEntityRepository):
         )
 
     # ------------------------------------------------------------------
+    def count_by_state(
+        self,
+        *,
+        partition_key: Optional[str] = None,
+        site_uuid: Optional[str] = None,
+        recovery_state: Optional[str] = None,
+    ) -> int:
+        """Operator-health aggregate: handoffs in one recovery state."""
+        query = self._session().query(LeadHandoffModel)
+        if partition_key:
+            query = query.filter(
+                LeadHandoffModel.partition_key == partition_key
+            )
+        if site_uuid:
+            query = query.filter(LeadHandoffModel.site_uuid == site_uuid)
+        if recovery_state:
+            query = query.filter(
+                LeadHandoffModel.recovery_state == recovery_state
+            )
+        return query.count()
+
+    def list_by_state(
+        self,
+        *,
+        recovery_state: str,
+        limit: Optional[int] = None,
+    ):
+        """Rows in one recovery state inside the session's RLS scope
+        (job input; on PostgreSQL the scheduler sets ``app.tenant_id``
+        first — a job never sweeps across tenants)."""
+        query = (
+            self._session()
+            .query(LeadHandoffModel)
+            .filter(LeadHandoffModel.recovery_state == recovery_state)
+            .order_by(LeadHandoffModel.created_at.asc())
+        )
+        if limit is not None:
+            query = query.limit(int(limit))
+        return query.all()
+
+    def list_terminal_before(
+        self,
+        *,
+        recovery_state: str,
+        older_than,
+        limit: Optional[int] = None,
+    ):
+        """Terminal rows in one state committed before ``older_than``."""
+        rows = [
+            row
+            for row in self.list_by_state(recovery_state=recovery_state)
+            if getattr(row, "updated_at", None) is not None
+            and row.updated_at < older_than
+        ]
+        if limit is not None:
+            rows = rows[: int(limit)]
+        return rows
+
+    def _row_to_dict(self, row: Any) -> Optional[dict]:
+        from ..postgresql.base import normalize_row
+
+        return normalize_row(row)
+
     # Writes
     # ------------------------------------------------------------------
 

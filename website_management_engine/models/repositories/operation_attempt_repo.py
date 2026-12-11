@@ -76,5 +76,26 @@ class OperationAttemptPGRepository(PGEntityRepository):
         session.add(row)
         return row, True
 
+    def count_failures_since(
+        self,
+        *,
+        partition_key: str,
+        site_uuid: str,
+        since,
+    ) -> int:
+        """Failed/uncertain attempts committed after ``since``
+        ('recent' window for the readiness surface)."""
+        return (
+            self._session()
+            .query(OperationAttemptModel)
+            .filter(
+                OperationAttemptModel.partition_key == partition_key,
+                OperationAttemptModel.site_uuid == site_uuid,
+                OperationAttemptModel.status.in_(("failed", "uncertain")),
+                OperationAttemptModel.updated_at >= since,
+            )
+            .count()
+        )
+
 
 __all__ = ["OperationAttemptPGRepository"]

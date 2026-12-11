@@ -12,7 +12,7 @@ __author__ = "bibow"
 
 from typing import Any
 
-from graphene import Field, Int, List as GList, ObjectType, ResolveInfo, String
+from graphene import Field, ID, Int, List as GList, ObjectType, ResolveInfo, String
 
 from .mutations.activate_assistant_config import ActivateAssistantConfig
 from .mutations.assistant_session import (
@@ -37,6 +37,7 @@ from .queries.lead_handoff import (
 from .queries.marketing_connection import (
     resolve_marketing_connections_by_site,
 )
+from .queries.site_readiness import resolve_site_readiness
 from .queries.site import resolve_site, resolve_site_list
 from .queries.state_transition import resolve_state_transitions_by_subject
 from .types.assistant_config_version import (
@@ -44,6 +45,7 @@ from .types.assistant_config_version import (
     AssistantConfigVersionType,
 )
 from .types.engine_error import EngineErrorType
+from .types.site_readiness import SiteReadinessType
 from .types.lead_handoff import LeadHandoffListType, LeadHandoffType
 from .types.marketing_connection import (
     MarketingConnectionListType,
@@ -64,14 +66,13 @@ def type_class():
         LeadHandoffType,
         LeadHandoffListType,
         StateTransitionListType,
-        EngineErrorType,
+        SiteReadinessType,
     ]
-
 
 class Query(ObjectType):
     ping = String()
 
-    site = Field(SiteType, site_uuid=String(required=False))
+    site_readiness = Field(SiteReadinessType, site_id=ID(required=True))
     site_list = Field(
         SiteListType,
         page_number=Int(required=False),
@@ -116,8 +117,12 @@ class Query(ObjectType):
     def resolve_site(self, info: ResolveInfo, **kwargs: Any):
         return resolve_site(info, **kwargs)
 
+    def resolve_site_readiness(self, info: ResolveInfo, **kwargs: Any):
+        return resolve_site_readiness(info, **kwargs)
+
     def resolve_site_list(self, info: ResolveInfo, **kwargs: Any):
         return resolve_site_list(info, **kwargs)
+
 
     def resolve_assistant_config_versions_by_site(
         self, info: ResolveInfo, **kwargs: Any

@@ -30,6 +30,7 @@ QUERY_ACTIONS = (
     {"action": "leadHandoff", "label": "View Lead Handoff"},
     {"action": "leadHandoffList", "label": "View Lead Handoff List"},
     {"action": "stateTransitionsBySubject", "label": "View State Transitions"},
+    {"action": "siteReadiness", "label": "View Site Readiness"},
 )
 
 MUTATION_ACTIONS = (

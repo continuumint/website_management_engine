@@ -45,5 +45,23 @@ class MarketingConnectionPGRepository(PGEntityRepository):
         )
         return row
 
+    def list_rows_for_site(self, *, partition_key: str, site_uuid: str):
+        """All recorded connection rows for a site (readiness input)."""
+        return (
+            self._session()
+            .query(MarketingConnectionModel)
+            .filter(
+                MarketingConnectionModel.partition_key == partition_key,
+                MarketingConnectionModel.site_uuid == site_uuid,
+            )
+            .order_by(MarketingConnectionModel.created_at.asc())
+            .all()
+        )
+
+    def _row_to_dict(self, row: Any) -> Optional[dict]:
+        from ..postgresql.base import normalize_row
+
+        return normalize_row(row)
+
 
 __all__ = ["MarketingConnectionPGRepository"]

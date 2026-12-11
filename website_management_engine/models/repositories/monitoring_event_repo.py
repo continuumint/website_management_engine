@@ -75,5 +75,25 @@ class MonitoringEventPGRepository(PGEntityRepository):
         session.add(row)
         return row, True
 
+    def count_for_site(
+        self,
+        *,
+        partition_key: str,
+        site_uuid: str,
+        status: Optional[str] = None,
+    ) -> int:
+        """Aggregate over recorded events; status-only counts (the
+        readiness surface never exposes detail payloads)."""
+        query = (
+            self._session()
+            .query(MonitoringEventModel)
+            .filter(
+                MonitoringEventModel.partition_key == partition_key,
+                MonitoringEventModel.site_uuid == site_uuid,
+            )
+        )
+        if status:
+            query = query.filter(MonitoringEventModel.status == status)
+        return query.count()
 
 __all__ = ["MonitoringEventPGRepository"]

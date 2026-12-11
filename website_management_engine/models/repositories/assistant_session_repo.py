@@ -106,6 +106,7 @@ class AssistantSessionPGRepository(PGEntityRepository):
         session_uuid: str,
         actor: dict,
         expected_revision: Optional[int] = None,
+        trigger: Optional[str] = None,
     ) -> Tuple[Any, bool]:
         """Expire one session; idempotent (expired -> expired replay)."""
         from .state_transition_repo import StateTransitionPGRepository
@@ -144,7 +145,7 @@ class AssistantSessionPGRepository(PGEntityRepository):
             entity_uuid=session_uuid,
             from_state="active",
             to_state="expired",
-            trigger="expireAssistantSession",
+            trigger=trigger or "expireAssistantSession",
             actor=actor,
             correlation_id=session_uuid,
         )
@@ -153,4 +154,46 @@ class AssistantSessionPGRepository(PGEntityRepository):
 
 
 
+    def list_due(
+        self,
+        *,
+        now,
+        limit: Optional[int] = None,
+    ):
+        """Active sessions whose ``expires_at`` is past ``now``
+        (session-expiry job input; runs inside the session's RLS
+        scope)."""
+        query = (
+            self._session()
+            .query(AssistantSessionModel)
+            .filter(
+                AssistantSessionModel.status == "active",
+                AssistantSessionModel.expires_at < now,
+            )
+            .order_by(AssistantSessionModel.expires_at.asc())
+        )
+        if limit is not None:
+            query = query.limit(int(limit))
+        return query.all()
+
+    def count_expired_before(
+        self,
+        *,
+        partition_key: str,
+        site_uuid: str,
+        now,
+    ) -> int:
+        """Sessions with expiry in the past, in valid states
+        (siteReadiness aggregate)."""
+        return (
+            self._session()
+            .query(AssistantSessionModel)
+            .filter(
+                AssistantSessionModel.partition_key == partition_key,
+                AssistantSessionModel.site_uuid == site_uuid,
+                AssistantSessionModel.expires_at < now,
+                AssistantSessionModel.status.in_(("active", "expired")),
+            )
+            .count()
+        )
 __all__ = ["AssistantSessionPGRepository"]
