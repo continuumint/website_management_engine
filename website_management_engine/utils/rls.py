@@ -10,6 +10,11 @@ Corrections over the reference engine (architecture §14, §20.1):
    entry point re-sets the context before its first query. A
    connection-level escape exists, but its use requires resetting the
    context at every transaction boundary (tested by E-TEN-01).
+   A session-level ``after_begin`` listener re-asserts the partition
+   context on every transaction a session opens, so a frozen
+   mutation's mid-flow ``commit`` (which starts a fresh transaction
+   for the next statement) stays inside the same RLS scope without
+   re-registering anything (S1-1 correction, architecture §5).
 
 The runtime role must be neither the table owner, superuser, nor hold
 ``BYPASSRLS`` (architecture §14; the migration comments carry the
@@ -23,7 +28,8 @@ __author__ = "bibow"
 import logging
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import event, text
+from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 
@@ -43,17 +49,51 @@ _RLS_TABLES = (
 
 POLICY_NAME = "tenant_isolation"
 
+# ``Session.info`` key naming the partition the session's transactions
+# run under; set by ``set_rls_context``, read by the ``after_begin`` hook.
+_PARTITION_KEY_INFO = "wme_rls_partition_key"
+
+
+def _on_transaction_begin(
+    session: Any, transaction: Any, connection: Any
+) -> None:
+    """Re-assert the registered tenant context on each new transaction.
+
+    Registered once on the base ``Session`` class, so every scoped or
+    standalone session carries it. A registered partition triggers
+    ``SET LOCAL app.tenant_id`` on the transaction that just opened:
+    the mid-flow ``commit`` calls inside the frozen mutations start a
+    fresh transaction per remaining statement, and this hook keeps
+    those statements inside the same RLS scope without re-registering
+    anything (S1-1 correction, architecture §5). No partition
+    registered (unauthenticated work or a fresh session) fails closed,
+    and non-PostgreSQL dialects (test-only SQLite) are skipped.
+    """
+    partition_key = session.info.get(_PARTITION_KEY_INFO)
+    if not partition_key or connection.dialect.name != "postgresql":
+        return
+    connection.execute(
+        text("SET LOCAL app.tenant_id = :tenant"),
+        {"tenant": partition_key},
+    )
+
+
+event.listen(Session, "after_begin", _on_transaction_begin)
 
 def set_rls_context(session: Any, partition_key: str) -> None:
     """Set the RLS tenant context for the current transaction (fail closed).
 
     Uses ``SET LOCAL``: the context dies with the transaction, so a
     pooled connection reused for tenant B cannot inherit tenant A's
-    scope. Only meaningful on PostgreSQL; other backends (test-only
-    SQLite) skip the statement because no policy exists there.
+    scope. The partition is also registered on ``session.info``, so
+    the ``after_begin`` listener re-asserts it at every later
+    transaction boundary (mid-flow commits included). Only meaningful
+    on PostgreSQL; other backends (test-only SQLite) skip the
+    statement because no policy exists there.
     """
     if not partition_key:
         raise ValueError("partition_key must be non-empty for RLS context.")
+    session.info[_PARTITION_KEY_INFO] = partition_key
     bind = session.get_bind()
     if bind.dialect.name != "postgresql":
         logger.debug(
@@ -134,6 +174,8 @@ def verify_rls_policies(engine: Any) -> None:
 __all__ = [
     "_RLS_TABLES",
     "POLICY_NAME",
+    "_PARTITION_KEY_INFO",
+    "_on_transaction_begin",
     "set_rls_context",
     "create_rls_policies",
     "verify_rls_policies",

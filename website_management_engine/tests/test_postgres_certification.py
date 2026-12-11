@@ -1,0 +1,887 @@
+# -*- coding: utf-8 -*-
+"""PostgreSQL certification: migration acceptance + RLS tenant isolation.
+
+Covers the plan §9 validation IDs E-TEN-01, E-AUTH-01, E-PII-01 and
+the engine-side E-LEAD-01 same-key concurrency contract, against a
+real PostgreSQL instance:
+
+- E-TEN-01: foreign-tenant UUIDs, cross-tenant joins, pagination
+  beyond tenant scope, a pooled-connection reuse sequence (SET LOCAL
+  must not leak tenant A's scope to tenant B, including an aborted
+  transaction), a policy audit over every RLS table, and a simulated
+  job-claim row touched under tenant B's context while tenant A
+  claims.
+- E-AUTH-01: forged actor context, agent principal at a human
+  decision surface, stale CAS revision, wrong destination, and a
+  submission_key reuse with a changed confirmed payload (CONFLICT).
+- E-LEAD-01 (engine-side): OS-thread concurrent same-key prepare
+  converges on exactly one handoff row.
+- E-PII-01: no contact-like columns exist, and nothing contact-like
+  is stored anywhere after a handoff is prepared with contact-laden
+  input.
+
+These tests run ONLY when ``TEST_DATABASE_URL`` points at a real
+PostgreSQL instance; without it they skip rather than fail, because
+RLS and concurrent-write semantics cannot be certified on SQLite
+(plan §9).
+
+The runtime connection uses a dedicated NON-superuser role (no
+BYPASSRLS, not the table owner) created by the session fixture;
+superuser connections bypass RLS and cannot certify isolation. The
+migration chain (``alembic upgrade head``) must already be applied to
+the database the URL names; the runtime role and its grants are
+created idempotently here.
+"""
+from __future__ import annotations
+
+import concurrent.futures
+import datetime
+import hashlib
+import os
+import re
+from contextlib import contextmanager
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import sessionmaker
+
+from website_management_engine.handlers.config import Config
+from website_management_engine.models.postgresql import (  # noqa: F401
+    AssistantConfigVersionModel,
+    AssistantSessionModel,
+    LeadHandoffModel,
+    MarketingConnectionModel,
+    MonitoringEventModel,
+    OperationAttemptModel,
+    OutboxEventModel,
+    SiteModel,
+    StateTransitionModel,
+    TenantModel,
+)
+from website_management_engine.models.postgresql.base import Base
+from website_management_engine.models.repositories import get_repo
+from website_management_engine.mutations.create_tenant import CreateTenant
+from website_management_engine.mutations.lead_handoff import (
+    PrepareLeadHandoff,
+    RecordLeadHandoffOutcome,
+)
+from website_management_engine.mutations.put_assistant_config_version import (
+    PutAssistantConfigVersion,
+)
+from website_management_engine.utils.rls import (
+    POLICY_NAME,
+    _RLS_TABLES,
+    set_rls_context,
+    verify_rls_policies,
+)
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(
+        not os.environ.get("TEST_DATABASE_URL"),
+        reason="TEST_DATABASE_URL unset; RLS certification requires real "
+        "PostgreSQL (plan §9), so these tests skip",
+    ),
+]
+
+RUNTIME_ROLE = "wme_runtime"
+RUNTIME_PASSWORD = "wme-local-runtime"  # throwaway local container value
+
+PART_A = "cert-endpoint#cert-part-a"
+PART_B = "cert-endpoint#cert-part-b"
+OWNER_PRINCIPAL = "op#cert"
+HMAC_KEY = b"cert-tenant-hmac-key"
+VISITOR_TOKEN = "visitor-token"
+CONSENT_VERSION = "consent-v1"
+
+
+def _actor_context(partition, user_id=OWNER_PRINCIPAL, roles=("operator",), **extra):
+    context = {"partition_key": partition, "user_id": user_id, "roles": list(roles)}
+    context.update(extra)
+    return context
+
+
+@pytest.fixture(scope="session")
+def cert_env():
+    url = os.environ["TEST_DATABASE_URL"]
+    owner_engine = create_engine(url, pool_pre_ping=True)
+    Base.table_prefix = "wme_"
+    assert owner_engine.dialect.name == "postgresql"
+    with owner_engine.begin() as conn:
+        conn.execute(
+            text(
+                f"DO $role$ BEGIN "
+                f"IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{RUNTIME_ROLE}') "
+                f"THEN CREATE ROLE {RUNTIME_ROLE} LOGIN; "
+                f"END IF; END $role$;"
+            )
+        )
+        conn.execute(
+            text(
+                f"ALTER ROLE {RUNTIME_ROLE} WITH LOGIN PASSWORD "
+                f"'{RUNTIME_PASSWORD}' NOSUPERUSER NOBYPASSRLS "
+                f"NOCREATEDB NOCREATEROLE"
+            )
+        )
+        conn.execute(
+            text(
+                f"ALTER ROLE {RUNTIME_ROLE} NOSUPERUSER NOBYPASSRLS "
+                f"NOCREATEDB NOCREATEROLE"
+            )
+        )
+        conn.execute(text(f"GRANT USAGE ON SCHEMA public TO {RUNTIME_ROLE}"))
+        conn.execute(
+            text(
+                f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES "
+                f"IN SCHEMA public TO {RUNTIME_ROLE}"
+            )
+        )
+        conn.execute(
+            text(
+                "TRUNCATE TABLE wme_state_transitions, wme_outbox_events, "
+                "wme_monitoring_events, wme_operation_attempts, wme_lead_handoffs, "
+                "wme_assistant_sessions, wme_assistant_config_versions, "
+                "wme_marketing_connections, wme_sites, wme_tenants "
+                "RESTART IDENTITY CASCADE"
+            )
+        )
+    runtime_url = make_url(url).set(
+        username=RUNTIME_ROLE, password=RUNTIME_PASSWORD
+    )
+    runtime_engine = create_engine(runtime_url, pool_pre_ping=True)
+
+    def new_session():
+        # expire_on_commit=False so a frozen mutation's post-commit
+        # get_type() projection reads identity-map state instead of
+        # opening a fresh (context-less) transaction.
+        return sessionmaker(bind=runtime_engine, expire_on_commit=False)()
+
+    yield SimpleNamespace(
+        owner_engine=owner_engine,
+        runtime_engine=runtime_engine,
+        runtime_url=runtime_url.render_as_string(hide_password=True),
+        new_session=new_session,
+    )
+    runtime_engine.dispose()
+    owner_engine.dispose()
+
+
+@contextmanager
+def tenant_scope(env, partition):
+    """One pooled connection, one transaction, RLS context = partition.
+
+    Committed on clean exit, rolled back on error; the SET LOCAL
+    context dies with the transaction either way.
+    """
+    conn = env.runtime_engine.connect()
+    txn = conn.begin()
+    try:
+        if partition is not None:
+            conn.execute(
+                text("SET LOCAL app.tenant_id = :p"), {"p": partition}
+            )
+        yield conn
+        txn.commit()
+    except BaseException:
+        txn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _scalar(conn, statement, params=None):
+    return conn.execute(text(statement), params or {}).scalar()
+
+
+def _rows(conn, statement, params=None):
+    return conn.execute(text(statement), params or {}).fetchall()
+
+
+@pytest.fixture(scope="session")
+def seeded(cert_env):
+    """Two tenants (A, B), each with a site, an approved config
+    version, an active session, an active marketing connection and one
+    Prepared handoff; every insert runs under its own tenant's RLS
+    context through the constrained runtime role."""
+    data = {}
+    for label, partition, part in (
+        ("A", PART_A, "cert-part-a"),
+        ("B", PART_B, "cert-part-b"),
+    ):
+        tenant_uuid, site_uuid, cv_uuid = uuid4().hex, uuid4().hex, uuid4().hex
+        session_uuid, connection_uuid, handoff_uuid = uuid4().hex, uuid4().hex, uuid4().hex
+        with tenant_scope(cert_env, partition) as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO wme_tenants (partition_key, tenant_uuid, "
+                    "tenant_name, gateway_endpoint_id, gateway_part_id, status, "
+                    "hmac_secret_ref, revision, created_by, updated_by) "
+                    "VALUES (:p, :t, 'acme-corp', 'cert-endpoint', :g, 'active', "
+                    "'cert-secret-ref', 0, :who, :who)"
+                ),
+                {"p": partition, "t": tenant_uuid, "g": part, "who": OWNER_PRINCIPAL},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO wme_sites (partition_key, site_uuid, tenant_uuid, "
+                    "origin, allowed_locales, source_locale, authority_mode, "
+                    "active_config_version_uuid, revision, created_by, updated_by) "
+                    "VALUES (:p, :s, :t, :o, '[\"en\"]', 'en', 'git-shadow', :c, "
+                    "0, :who, :who)"
+                ),
+                {
+                    "p": partition,
+                    "s": site_uuid,
+                    "t": tenant_uuid,
+                    "o": f"https://tenant-{label.lower()}.example",
+                    "c": cv_uuid,
+                    "who": OWNER_PRINCIPAL,
+                },
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO wme_assistant_config_versions "
+                    "(partition_key, config_version_uuid, site_uuid, version_no, "
+                    "status, knowledge_scope, allowed_lead_fields, allowed_tools, "
+                    "disclosure, consent_policy_version, model_provider, model_name, "
+                    "model_terms_version, session_expiry_policy, revision, "
+                    "created_by, updated_by) "
+                    "VALUES (:p, :c, :s, 1, 'approved', '{}', '[]', '[]', '{}', "
+                    ":consent, 'fixture-provider', 'fixture-model', 'terms-v1', "
+                    "'{\"session_ttl_seconds\": 3600}', 0, :who, :who)"
+                ),
+                {
+                    "p": partition,
+                    "c": cv_uuid,
+                    "s": site_uuid,
+                    "consent": CONSENT_VERSION,
+                    "who": OWNER_PRINCIPAL,
+                },
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO wme_assistant_sessions "
+                    "(partition_key, session_uuid, site_uuid, config_version_uuid, "
+                    "token_hash, owner_principal, status, expires_at, "
+                    "bounded_task_refs, revision, created_by, updated_by) "
+                    "VALUES (:p, :sess, :s, :c, :th, :owner, 'active', "
+                    "now() + interval '1 hour', '{}', 0, :who, :who)"
+                ),
+                {
+                    "p": partition,
+                    "sess": session_uuid,
+                    "s": site_uuid,
+                    "c": cv_uuid,
+                    "th": hashlib.sha256(VISITOR_TOKEN.encode()).hexdigest(),
+                    "owner": OWNER_PRINCIPAL,
+                    "who": OWNER_PRINCIPAL,
+                },
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO wme_marketing_connections "
+                    "(partition_key, connection_uuid, site_uuid, mapped_endpoint, "
+                    "mapped_partition, contract_version, allowed_operations, "
+                    "readiness_evidence, status, revision, created_by, updated_by) "
+                    "VALUES (:p, :m, :s, :e, :p, 'v1', "
+                    "'[\"prepareLeadHandoff\"]', '{}', 'active', 0, :who, :who)"
+                ),
+                {
+                    "p": partition,
+                    "m": connection_uuid,
+                    "s": site_uuid,
+                    "e": f"https://marketing-{label.lower()}.local",
+                    "who": OWNER_PRINCIPAL,
+                },
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO wme_lead_handoffs "
+                    "(partition_key, handoff_uuid, session_uuid, site_uuid, "
+                    "marketing_connection_uuid, submission_key, "
+                    "confirmed_payload_hmac, consent_policy_version, "
+                    "recovery_state, revision, created_by, updated_by) "
+                    "VALUES (:p, :h, :sess, :s, :m, :key, :hmac, :consent, "
+                    "'Prepared', 0, :who, :who)"
+                ),
+                {
+                    "p": partition,
+                    "h": handoff_uuid,
+                    "sess": session_uuid,
+                    "s": site_uuid,
+                    "m": connection_uuid,
+                    "key": f"seed-submission-{label}",
+                    "hmac": "f" * 64,
+                    "consent": CONSENT_VERSION,
+                    "who": OWNER_PRINCIPAL,
+                },
+            )
+        data[label] = {
+            "partition": partition,
+            "tenant_uuid": tenant_uuid,
+            "site_uuid": site_uuid,
+            "config_version_uuid": cv_uuid,
+            "session_uuid": session_uuid,
+            "connection_uuid": connection_uuid,
+            "handoff_uuid": handoff_uuid,
+        }
+    return data
+
+
+@pytest.fixture()
+def mutation_env(cert_env, monkeypatch):
+    """Point the frozen mutations at a real PG session under the
+    constrained runtime role, with a fixed tenant secret resolver."""
+    session = cert_env.new_session()
+    monkeypatch.setattr(Config, "db_session", session, raising=False)
+    monkeypatch.setattr(
+        Config, "SECRET_RESOLVER", lambda ref: HMAC_KEY, raising=False
+    )
+    yield SimpleNamespace(session=session, env=cert_env)
+    session.close()
+
+
+def run_mutation(mutation_env, partition, mutation_cls, **kwargs):
+    """Run one frozen mutation against PG; SET LOCAL immediately before
+    means the whole mutation (reads through its internal commit) lives
+    in one transaction under the tenant's RLS context."""
+    session = mutation_env.session
+    set_rls_context(session, partition)
+    info = SimpleNamespace(context=_actor_context(partition))
+    return mutation_cls.mutate(None, info, **kwargs)
+
+
+def error_code(result):
+    assert result.error is not None, "expected a structured error payload"
+    return getattr(result.error.code, "name", str(result.error.code))
+
+
+def rls_tables():
+    return sorted(Base.metadata.tables)
+
+
+# ---------------------------------------------------------------------------
+# Policy audit (E-TEN-01 precondition)
+# ---------------------------------------------------------------------------
+
+
+def test_runtime_role_has_no_privilege_escalation(cert_env):
+    with cert_env.runtime_engine.connect() as conn:
+        attrs = _rows(
+            conn,
+            "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = :r",
+            {"r": RUNTIME_ROLE},
+        )
+        assert attrs[0] == (False, False), attrs
+
+
+def test_every_rls_table_enabled_forced_with_partition_policy(cert_env):
+    with cert_env.owner_engine.connect() as conn:
+        for table_name in _RLS_TABLES:
+            full = f"wme_{table_name}"
+            row = _rows(
+                conn,
+                "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
+                "WHERE relname = :n AND relnamespace = "
+                "(SELECT oid FROM pg_namespace WHERE nspname = 'public')",
+                {"n": full},
+            )
+            assert row == [(True, True)], full
+            policy = _rows(
+                conn,
+                "SELECT policyname FROM pg_policies "
+                "WHERE schemaname = 'public' AND tablename = :n "
+                "AND policyname = :pn",
+                {"n": full, "pn": POLICY_NAME},
+            )
+            assert policy, f"{full} missing {POLICY_NAME}"
+
+
+def test_utils_rls_audit_passes_under_runtime_role(cert_env):
+    verify_rls_policies(cert_env.runtime_engine)
+
+
+# ---------------------------------------------------------------------------
+# E-TEN-01: isolation scenarios
+# ---------------------------------------------------------------------------
+
+
+def test_foreign_tenant_ids_and_joins_disclose_nothing(cert_env, seeded):
+    for label, other in (("A", "B"), ("B", "A")):
+        mine, theirs = seeded[label], seeded[other]
+        with tenant_scope(cert_env, mine["partition"]) as conn:
+            assert (
+                _scalar(
+                    conn,
+                    "SELECT COUNT(*) FROM wme_lead_handoffs "
+                    "WHERE handoff_uuid = :u",
+                    {"u": theirs["handoff_uuid"]},
+                )
+                == 0
+            )
+            assert (
+                _scalar(
+                    conn,
+                    "SELECT COUNT(*) FROM wme_sites s "
+                    "JOIN wme_lead_handoffs h ON s.partition_key = h.partition_key "
+                    "AND s.site_uuid = h.site_uuid "
+                    "WHERE s.partition_key = :p",
+                    {"p": theirs["partition"]},
+                )
+                == 0
+            )
+            assert _scalar(conn, "SELECT COUNT(*) FROM wme_lead_handoffs") == 1
+            assert (
+                _scalar(
+                    conn,
+                    "SELECT pk FROM (SELECT partition_key AS pk FROM wme_sites)",
+                )
+                == mine["partition"]
+            )
+
+
+def test_pagination_beyond_tenant_scope(cert_env, seeded):
+    with tenant_scope(cert_env, seeded["A"]["partition"]) as conn:
+        _seed_extra_handoffs(conn, seeded, "A", 3)
+    with tenant_scope(cert_env, None) as conn:
+        assert _scalar(conn, "SELECT COUNT(*) FROM wme_lead_handoffs") == 0
+    with tenant_scope(cert_env, PART_B) as conn:
+        assert _scalar(conn, "SELECT COUNT(*) FROM wme_lead_handoffs") == 1
+    with tenant_scope(cert_env, PART_A) as conn:
+        assert _scalar(conn, "SELECT COUNT(*) FROM wme_lead_handoffs") == 4
+        page = _rows(
+            conn,
+            "SELECT partition_key FROM wme_lead_handoffs "
+            "ORDER BY created_at LIMIT 2 OFFSET 1",
+        )
+        assert {r[0] for r in page} == {PART_A}
+
+
+def _seed_extra_handoffs(conn, seeded, label, count):
+    for i in range(count):
+        conn.execute(
+            text(
+                "INSERT INTO wme_lead_handoffs "
+                "(partition_key, handoff_uuid, session_uuid, site_uuid, "
+                "marketing_connection_uuid, submission_key, "
+                "confirmed_payload_hmac, consent_policy_version, "
+                "recovery_state, revision, created_by, updated_by) "
+                "VALUES (:p, :h, :sess, :s, :m, :key, :hmac, :consent, "
+                "'Prepared', 0, :who, :who)"
+            ),
+            {
+                "p": seeded[label]["partition"],
+                "h": uuid4().hex,
+                "sess": seeded[label]["session_uuid"],
+                "s": seeded[label]["site_uuid"],
+                "m": seeded[label]["connection_uuid"],
+                "key": f"pagination-sub-{label}-{i}",
+                "hmac": "a" * 64,
+                "consent": CONSENT_VERSION,
+                "who": OWNER_PRINCIPAL,
+            },
+        )
+
+
+def test_pooled_connection_reuse_does_not_leak_tenant_scope(cert_env, seeded):
+    conn = cert_env.runtime_engine.connect()
+    try:
+        with conn.begin() as txn:
+            conn.execute(text("SET LOCAL app.tenant_id = :p"), {"p": PART_A})
+            assert _scalar(conn, current_setting_sql()) == PART_A
+            assert _scalar(conn, key_count_sql(), {"k": "seed-submission-A"}) == 1
+        # Same physical connection now reused for tenant B WITHOUT a
+        # new SET LOCAL: the context must be gone (SET LOCAL died with
+        # the committed transaction) and B must fail closed to zero.
+        with conn.begin() as txn:
+            assert _scalar(conn, current_setting_sql()) == ""
+            assert _scalar(conn, "SELECT COUNT(*) FROM wme_lead_handoffs") == 0
+        with conn.begin() as txn:
+            conn.execute(text("SET LOCAL app.tenant_id = :p"), {"p": PART_B})
+            assert _scalar(conn, key_count_sql(), {"k": "seed-submission-B"}) == 1
+            assert (
+                _scalar(
+                    conn,
+                    "SELECT partition_key FROM wme_lead_handoffs "
+                    "WHERE submission_key = :k",
+                    {"k": "seed-submission-B"},
+                )
+                == PART_B
+            )
+        with conn.begin() as txn:
+            assert _scalar(conn, current_setting_sql()) == ""
+            assert _scalar(conn, "SELECT COUNT(*) FROM wme_lead_handoffs") == 0
+    finally:
+        conn.close()
+
+def current_setting_sql():
+    return "SELECT current_setting('app.tenant_id', true)"
+
+
+def key_count_sql():
+    return "SELECT COUNT(*) FROM wme_lead_handoffs WHERE submission_key = :k"
+
+def test_aborted_transaction_clears_tenant_context(cert_env, seeded):
+    conn = cert_env.runtime_engine.connect()
+    try:
+        txn = conn.begin()
+        conn.execute(text("SET LOCAL app.tenant_id = :p"), {"p": PART_A})
+        assert _scalar(conn, key_count_sql(), {"k": "seed-submission-A"}) == 1
+        with pytest.raises(Exception):
+            conn.execute(text("SELECT 1 / 0"))
+        conn.rollback()
+        txn2 = conn.begin()
+        try:
+            assert _scalar(conn, current_setting_sql()) == ""
+            assert _scalar(conn, "SELECT COUNT(*) FROM wme_lead_handoffs") == 0
+            conn.execute(text("SET LOCAL app.tenant_id = :p"), {"p": PART_B})
+            assert _scalar(conn, key_count_sql(), {"k": "seed-submission-B"}) == 1
+        finally:
+            txn2.rollback()
+    finally:
+        conn.close()
+
+
+def test_job_claim_row_touched_under_other_tenant_context(cert_env, seeded):
+    dedupe = "claim-job-sim-1"
+    with tenant_scope(cert_env, PART_B) as conn:
+        conn.execute(
+            text(
+                "INSERT INTO wme_operation_attempts "
+                "(partition_key, attempt_uuid, site_uuid, operation, subject_type, "
+                "subject_uuid, dedupe_key, status, fence, retry_count, revision, "
+                "created_by, updated_by) VALUES "
+                "(:p, :a, :s, 'lead_handoff.prepared', 'lead_handoff', :sub, "
+                ":dk, 'pending', 0, 0, 0, :who, :who)"
+            ),
+            {
+                "p": PART_B,
+                "a": uuid4().hex,
+                "s": seeded["B"]["site_uuid"],
+                "sub": seeded["B"]["handoff_uuid"],
+                "dk": dedupe,
+                "who": OWNER_PRINCIPAL,
+            },
+        )
+    claim_sql = (
+        "UPDATE wme_operation_attempts SET status = 'running', "
+        "lease_owner = :w, fence = fence + 1 "
+        "WHERE dedupe_key = :dk AND status = 'pending' AND fence = 0"
+    )
+    # Tenant A claims while the row belongs to B: RLS must hide it.
+    with tenant_scope(cert_env, PART_A) as conn:
+        conn.execute(text(claim_sql), {"w": "worker-A", "dk": dedupe})
+        a_row = _scalar(
+            conn,
+            "SELECT COUNT(*) FROM wme_operation_attempts WHERE dedupe_key = :dk",
+            {"dk": dedupe},
+        )
+    assert a_row == 0, "tenant A saw or mutated tenant B's job-claim row"
+    with tenant_scope(cert_env, PART_B) as conn:
+        conn.execute(text(claim_sql), {"w": "worker-B", "dk": dedupe})
+        assert (
+            _scalar(
+                conn,
+                "SELECT lease_owner FROM wme_operation_attempts "
+                "WHERE dedupe_key = :dk",
+                {"dk": dedupe},
+            )
+            == "worker-B"
+        )
+
+
+# ---------------------------------------------------------------------------
+# E-AUTH-01: guard decisions live against PostgreSQL
+# ---------------------------------------------------------------------------
+
+
+def test_forged_actor_context_rejected(mutation_env, seeded):
+    forged = {
+        "partition_key": PART_A,
+        "endpoint_id": "attacker-endpoint",
+        "part_id": "attacker-part",
+        "user_id": OWNER_PRINCIPAL,
+        "roles": ["operator"],
+    }
+    result = CreateTenant.mutate(
+        None,
+        SimpleNamespace(context=forged),
+        tenant_name="acme-corp",
+        hmac_secret_ref="cert-secret-ref",
+    )
+    assert error_code(result) == "TENANT_SCOPE_INVALID"
+    no_principal = SimpleNamespace(
+        context={"partition_key": PART_A, "roles": ["operator"]}
+    )
+    result = CreateTenant.mutate(
+        None,
+        no_principal,
+        tenant_name="acme-corp",
+        hmac_secret_ref="cert-secret-ref",
+    )
+    assert error_code(result) == "FORBIDDEN"
+
+
+def test_agent_principal_rejected_at_human_decision(mutation_env, seeded):
+    result = PutAssistantConfigVersion.mutate(
+        None,
+        SimpleNamespace(
+            context=_actor_context(
+                PART_A, user_id="agent:runtime-1", roles=("agent",)
+            )
+        ),
+        site_uuid=seeded["A"]["site_uuid"],
+        consent_policy_version=CONSENT_VERSION,
+        model_provider="x",
+        model_name="x",
+        model_terms_version="x",
+    )
+    assert error_code(result) == "FORBIDDEN"
+
+
+def test_prepare_rejects_unknown_token(mutation_env, seeded):
+    result = run_mutation(
+        mutation_env,
+        PART_A,
+        PrepareLeadHandoff,
+        token="never-issued-token",
+        consent_policy_version=CONSENT_VERSION,
+        confirmed_payload={"note": "x"},
+    )
+    assert error_code(result) == "FORBIDDEN"
+
+
+def test_wrong_destination_rejected(mutation_env, seeded):
+    prepared = run_mutation(
+        mutation_env,
+        PART_A,
+        PrepareLeadHandoff,
+        token=VISITOR_TOKEN,
+        consent_policy_version=CONSENT_VERSION,
+        confirmed_payload={"note": "dest"},
+    )
+    assert prepared.error is None and prepared.lead_handoff is not None
+    bad_outcome = run_mutation(
+        mutation_env,
+        PART_A,
+        RecordLeadHandoffOutcome,
+        handoff_uuid=prepared.lead_handoff.handoff_uuid,
+        outcome="teleported",
+    )
+    assert error_code(bad_outcome) == "CONFLICT"
+    illegal_jump = run_mutation(
+        mutation_env,
+        PART_A,
+        RecordLeadHandoffOutcome,
+        handoff_uuid=prepared.lead_handoff.handoff_uuid,
+        outcome="received",
+        remote_receipt_reference="rcpt-1",
+    )
+    assert error_code(illegal_jump) == "INVALID_TRANSITION"
+
+
+def test_stale_cas_revision_raises_stale_subject(mutation_env, seeded):
+    prepared = run_mutation(
+        mutation_env,
+        PART_A,
+        PrepareLeadHandoff,
+        token=VISITOR_TOKEN,
+        consent_policy_version=CONSENT_VERSION,
+        confirmed_payload={"note": "cas"},
+    )
+    assert prepared.error is None
+    handoff_uuid = prepared.lead_handoff.handoff_uuid
+    first = run_mutation(
+        mutation_env,
+        PART_A,
+        RecordLeadHandoffOutcome,
+        handoff_uuid=handoff_uuid,
+        outcome="submitting",
+        expected_revision=0,
+    )
+    assert first.error is None
+    stale = run_mutation(
+        mutation_env,
+        PART_A,
+        RecordLeadHandoffOutcome,
+        handoff_uuid=handoff_uuid,
+        outcome="received",
+        remote_receipt_reference="rcpt-cas",
+        expected_revision=0,
+    )
+    assert error_code(stale) == "STALE_SUBJECT"
+
+
+def test_same_submission_key_changed_payload_conflicts(mutation_env, seeded):
+    result = run_mutation(
+        mutation_env,
+        PART_A,
+        PrepareLeadHandoff,
+        token=VISITOR_TOKEN,
+        consent_policy_version=CONSENT_VERSION,
+        confirmed_payload={"note": "first"},
+        submission_key="conflict-key-1",
+    )
+    assert result.error is None
+    changed = run_mutation(
+        mutation_env,
+        PART_A,
+        PrepareLeadHandoff,
+        token=VISITOR_TOKEN,
+        consent_policy_version=CONSENT_VERSION,
+        confirmed_payload={"note": "changed-payload"},
+        submission_key="conflict-key-1",
+    )
+    assert error_code(changed) == "CONFLICT"
+    same = run_mutation(
+        mutation_env,
+        PART_A,
+        PrepareLeadHandoff,
+        token=VISITOR_TOKEN,
+        consent_policy_version=CONSENT_VERSION,
+        confirmed_payload={"note": "first"},
+        submission_key="conflict-key-1",
+    )
+    assert same.error is None and same.replayed is True
+
+
+def test_concurrent_same_key_prepare_yields_one_row(cert_env, seeded):
+    submission_key = f"race-key-{uuid4().hex[:8]}"
+
+    repo_class = type(get_repo("lead_handoff"))
+
+    def worker():
+        session = cert_env.new_session()
+        repo = repo_class()
+        # A fresh repo instance per worker: the registered repo is a
+        # shared singleton and Config.db_session is main-thread state.
+        repo._session = lambda: session
+        try:
+            set_rls_context(session, PART_A)
+            row, created = repo.prepare_handoff(
+                session,
+                partition_key=PART_A,
+                site_uuid=seeded["A"]["site_uuid"],
+                session_uuid=seeded["A"]["session_uuid"],
+                marketing_connection_uuid=seeded["A"]["connection_uuid"],
+                submission_key=submission_key,
+                confirmed_payload_hmac="e" * 64,
+                consent_policy_version=CONSENT_VERSION,
+                actor={"principal": OWNER_PRINCIPAL},
+            )
+            return (row.handoff_uuid, created, None)
+        except Exception as exc:  # the losing insert may hit the unique key
+            session.rollback()
+            return (None, False, exc)
+        finally:
+            session.close()
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        outcomes = list(pool.map(lambda _: worker(), range(4)))
+    winners = [o for o in outcomes if o[1]]
+    assert len({o[0] for o in winners}) == 1, outcomes
+    for exc in [o[2] for o in outcomes if o[2]]:
+        assert "uq_handoff_submission_key" in str(exc) or "unique" in str(
+            exc
+        ).lower()
+    with tenant_scope(cert_env, PART_A) as conn:
+        assert (
+            _scalar(
+                conn,
+                "SELECT COUNT(*) FROM wme_lead_handoffs WHERE submission_key = :k",
+                {"k": submission_key},
+            )
+            == 1
+        )
+    # A retry after the race replays idempotently: one handoff outcome.
+    session = cert_env.new_session()
+    repo = repo_class()
+    repo._session = lambda: session
+    set_rls_context(session, PART_A)
+    _, created = repo.prepare_handoff(
+        session,
+        partition_key=PART_A,
+        site_uuid=seeded["A"]["site_uuid"],
+        session_uuid=seeded["A"]["session_uuid"],
+        marketing_connection_uuid=seeded["A"]["connection_uuid"],
+        submission_key=submission_key,
+        confirmed_payload_hmac="e" * 64,
+        consent_policy_version=CONSENT_VERSION,
+        actor={"principal": OWNER_PRINCIPAL},
+    )
+    assert created is False
+    session.close()
+
+
+# ---------------------------------------------------------------------------
+# E-PII-01: no contact fields anywhere
+# ---------------------------------------------------------------------------
+
+CONTACT_COLUMN_RE = re.compile(
+    r"email|phone|first_?name|last_?name|full_?name|transcript|"
+    r"contact_name|postal|street_address",
+    re.IGNORECASE,
+)
+EMAIL_VALUE_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+PHONE_VALUE_RE = re.compile(r"\+\d{1,3}-\d{3,4}-\d{3,4}-\d{4,}")
+SENTINELS = (
+    "Jane Doe",
+    "jane@example.com",
+    "+1-555-867-5309",
+    "555-867-5309",
+)
+
+
+def test_no_contact_columns_in_any_model():
+    offending = [
+        table.name
+        for table in Base.metadata.sorted_tables
+        for column in table.columns
+        if CONTACT_COLUMN_RE.search(column.name)
+    ]
+    assert offending == [], offending
+
+
+def test_no_contact_values_stored_after_handoff_prepared(
+    mutation_env, cert_env, seeded
+):
+    result = run_mutation(
+        mutation_env,
+        PART_A,
+        PrepareLeadHandoff,
+        token=VISITOR_TOKEN,
+        consent_policy_version=CONSENT_VERSION,
+        confirmed_payload={
+            "name": "Jane Doe",
+            "email": "jane@example.com",
+            "phone": "+1-555-867-5309",
+        },
+        submission_key=None,
+    )
+    assert result.error is None
+    for partition in (PART_A, PART_B):
+        with tenant_scope(cert_env, partition) as conn:
+            assert (
+                _scalar(
+                    conn,
+                    "SELECT COUNT(*) FROM wme_lead_handoffs "
+                    "WHERE recovery_state = 'Prepared'",
+                )
+                >= 1
+            )
+            for table in rls_tables():
+                for row in _rows(conn, f"SELECT * FROM {table}"):
+                    rendered = repr(tuple(row))
+                    for sentinel in SENTINELS:
+                        assert sentinel not in rendered, (table, sentinel)
+                    assert not EMAIL_VALUE_RE.search(rendered), (
+                        table,
+                        rendered,
+                    )
+                    assert not PHONE_VALUE_RE.search(rendered), (
+                        table,
+                        rendered,
+                    )

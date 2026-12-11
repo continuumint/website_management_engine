@@ -15,7 +15,9 @@ import datetime
 from uuid import uuid4
 from typing import Any, Optional, Tuple
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from ..postgresql.base import prefixed_index
 
 from ..postgresql.lead_handoff import LeadHandoffModel
 from ...types.lead_handoff import LeadHandoffListType, LeadHandoffType
@@ -160,7 +162,38 @@ class LeadHandoffPGRepository(PGEntityRepository):
             payload=_handoff_payload(row),
             actor=actor,
         )
-        session.commit()
+        try:
+            session.commit()
+        except IntegrityError as exc:
+            session.rollback()
+            if _submission_key_constraint() not in str(exc):
+                raise
+            # A concurrent request won the same-key insert inside
+            # wme_uq_handoff_submission_key. The winner's row is
+            # committed, so converge on the domain contract instead of
+            # leaking a raw fault: same fingerprint replays
+            # idempotently, a changed payload is a structured CONFLICT.
+            existing = self.get_by_submission_key(
+                partition_key, marketing_connection_uuid, submission_key
+            )
+            if existing is not None:
+                if existing.confirmed_payload_hmac == confirmed_payload_hmac:
+                    return existing, False
+                raise EngineError(
+                    CONFLICT,
+                    "submission_key was reused with a changed confirmed "
+                    "payload; require a new visitor review instead of "
+                    "reconstructing payload fields (plan §6)",
+                    {"submission_key": submission_key},
+                ) from exc
+            raise EngineError(
+                CONFLICT,
+                "submission_key %r raced a same-key request whose row is "
+                "not visible under this transaction's RLS scope "
+                "(%s); retry after confirming the tenant context"
+                % (submission_key, _submission_key_constraint()),
+                {"submission_key": submission_key},
+            ) from exc
         return row, True
 
     def record_outcome(
@@ -247,3 +280,9 @@ def _handoff_payload(row: Any) -> dict:
 
 
 __all__ = ["LeadHandoffPGRepository"]
+
+
+def _submission_key_constraint() -> str:
+    return prefixed_index("uq_handoff_submission_key")
+
+
