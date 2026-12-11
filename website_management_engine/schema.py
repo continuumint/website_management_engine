@@ -67,12 +67,14 @@ def type_class():
         LeadHandoffListType,
         StateTransitionListType,
         SiteReadinessType,
+        EngineErrorType,
     ]
 
 class Query(ObjectType):
     ping = String()
 
     site_readiness = Field(SiteReadinessType, site_id=ID(required=True))
+    site = Field(SiteType, site_uuid=String(required=False))
     site_list = Field(
         SiteListType,
         page_number=Int(required=False),

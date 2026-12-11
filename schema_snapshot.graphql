@@ -177,9 +177,28 @@ type SiteReadinessType {
   recentFailedAttempts: Int!
 }
 
+"""A structured mutation failure surfaced as a payload field."""
+type EngineErrorType {
+  code: ErrorCode!
+  message: String!
+}
+
+"""An enumeration."""
+enum ErrorCode {
+  FORBIDDEN
+  STALE_SUBJECT
+  CONFLICT
+  PENDING_RECONCILIATION
+  TENANT_SCOPE_INVALID
+  REVISION_CONFLICT
+  INVALID_TRANSITION
+  TENANT_SECRET_REQUIRED
+}
+
 type Query {
   ping: String
   siteReadiness(siteId: ID!): SiteReadinessType
+  site(siteUuid: String): SiteType
   siteList(pageNumber: Int, limit: Int, origin: String, authorityMode: String): SiteListType
   assistantConfigVersionsBySite(siteUuid: String, status: String, pageNumber: Int, limit: Int): AssistantConfigVersionListType
   marketingConnectionsBySite(siteUuid: String, status: String, pageNumber: Int, limit: Int): MarketingConnectionListType
@@ -219,24 +238,6 @@ type TenantType {
   createdAt: DateTime
   updatedBy: String
   updatedAt: DateTime
-}
-
-"""A structured mutation failure surfaced as a payload field."""
-type EngineErrorType {
-  code: ErrorCode!
-  message: String!
-}
-
-"""An enumeration."""
-enum ErrorCode {
-  FORBIDDEN
-  STALE_SUBJECT
-  CONFLICT
-  PENDING_RECONCILIATION
-  TENANT_SCOPE_INVALID
-  REVISION_CONFLICT
-  INVALID_TRANSITION
-  TENANT_SECRET_REQUIRED
 }
 
 type CreateSite {
