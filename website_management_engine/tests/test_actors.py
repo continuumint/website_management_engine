@@ -148,6 +148,12 @@ def test_frozen_mutation_names_complete():
             "prepareLeadHandoff",
             "recordLeadHandoffOutcome",
             "reconcileLeadHandoff",
+            # E-05 content governance (additive to the frozen surface).
+            "putContentDraft",
+            "createContentVersion",
+            "importShadowContent",
+            "requestContentReview",
+            "recordContentDecision",
         }
     )
 

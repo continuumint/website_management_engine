@@ -47,6 +47,22 @@ _RLS_TABLES = (
     "monitoring_events",
 )
 
+# E-05 phase-3 tables (content governance + human review). Kept as a
+# separate tuple: migration 0002 imports _RLS_TABLES and ran before
+# these tables existed, so the runtime audit must cover both sets.
+_CONTENT_RLS_TABLES = (
+    "content_collections",
+    "content_documents",
+    "locale_contents",
+    "content_versions",
+    "media_assets",
+    "teasers",
+    "import_batches",
+    "decision_requests",
+    "approval_decisions",
+    "human_actions",
+)
+
 POLICY_NAME = "tenant_isolation"
 
 # ``Session.info`` key naming the partition the session's transactions
@@ -108,24 +124,22 @@ def set_rls_context(session: Any, partition_key: str) -> None:
     )
 
 
-def create_rls_policies(engine: Any) -> None:
-    """Enable + FORCE RLS and install the tenant policy on every table.
+def all_rls_tables() -> tuple:
+    """Every tenant table the runtime RLS audit must cover."""
+    return _RLS_TABLES + _CONTENT_RLS_TABLES
 
-    Idempotent (drops the policy first) and **fail hard**: any error is
-    raised so migration/init aborts instead of running without tenant
-    isolation (S1-1 correction over the reference's log-and-continue).
-    Policy name matches the reference convention.
-    """
+
+def apply_rls_tables(engine: Any, table_names: tuple) -> None:
+    """Enable+FORCE RLS with the partition policy for exactly the named
+    tables (the tenant_isolation policy). Idempotent and fail hard."""
     from ..models.postgresql.base import prefixed_table
 
     with engine.connect() as conn:
-        for table_name in _RLS_TABLES:
+        for table_name in table_names:
             actual = prefixed_table(table_name)
             conn.execute(text(f"ALTER TABLE {actual} ENABLE ROW LEVEL SECURITY"))
             conn.execute(text(f"ALTER TABLE {actual} FORCE ROW LEVEL SECURITY"))
-            conn.execute(
-                text(f"DROP POLICY IF EXISTS {POLICY_NAME} ON {actual}")
-            )
+            conn.execute(text(f"DROP POLICY IF EXISTS {POLICY_NAME} ON {actual}"))
             conn.execute(
                 text(
                     f"CREATE POLICY {POLICY_NAME} ON {actual} "
@@ -137,13 +151,26 @@ def create_rls_policies(engine: Any) -> None:
         conn.commit()
 
 
+def create_rls_policies(engine: Any) -> None:
+    """Enable + FORCE RLS and install the tenant policy on every table.
+
+    Idempotent (drops the policy first) and **fail hard**: any error is
+    raised so migration/init aborts instead of running without tenant
+    isolation (S1-1 correction over the reference's log-and-continue).
+    Policy name matches the reference convention.
+    """
+    from ..models.postgresql.base import prefixed_table
+
+    apply_rls_tables(engine, all_rls_tables())
+
+
 def verify_rls_policies(engine: Any) -> None:
     """Fail-closed audit: every _RLS_TABLES table must have an enabled,
     forced policy on the live database (S1-1 acceptance)."""
     from ..models.postgresql.base import prefixed_table
 
     with engine.connect() as conn:
-        for table_name in _RLS_TABLES:
+        for table_name in _RLS_TABLES + _CONTENT_RLS_TABLES:
             actual = prefixed_table(table_name)
             row = conn.execute(
                 text(
@@ -173,6 +200,8 @@ def verify_rls_policies(engine: Any) -> None:
 
 __all__ = [
     "_RLS_TABLES",
+    "_CONTENT_RLS_TABLES",
+    "all_rls_tables",
     "POLICY_NAME",
     "_PARTITION_KEY_INFO",
     "_on_transaction_begin",

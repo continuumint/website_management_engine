@@ -2,6 +2,16 @@
 """SQLAlchemy model package: importing registers all tables' metadata."""
 from .assistant_config_version import AssistantConfigVersionModel
 from .assistant_session import AssistantSessionModel
+from .approval_decision import ApprovalDecisionModel
+from .content_collection import ContentCollectionModel
+from .content_document import ContentDocumentModel
+from .content_version import ContentVersionModel
+from .decision_request import DecisionRequestModel
+from .human_action import HumanActionModel
+from .import_batch import ImportBatchModel
+from .locale_content import LocaleContentModel
+from .media_asset import MediaAssetModel
+from .teaser import TeaserModel
 from .base import Base, normalize_row, new_uuid, prefixed_table
 from .lead_handoff import LeadHandoffModel
 from .marketing_connection import MarketingConnectionModel
@@ -27,4 +37,14 @@ __all__ = [
     "OperationAttemptModel",
     "OutboxEventModel",
     "MonitoringEventModel",
+    "ApprovalDecisionModel",
+    "ContentCollectionModel",
+    "ContentDocumentModel",
+    "ContentVersionModel",
+    "DecisionRequestModel",
+    "HumanActionModel",
+    "ImportBatchModel",
+    "LocaleContentModel",
+    "MediaAssetModel",
+    "TeaserModel",
 ]

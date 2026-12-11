@@ -2,6 +2,16 @@
 """Per-entity PostgreSQL repositories."""
 from .assistant_config_version_repo import AssistantConfigVersionPGRepository
 from .assistant_session_repo import AssistantSessionPGRepository
+from .approval_decision_repo import ApprovalDecisionPGRepository
+from .content_collection_repo import ContentCollectionPGRepository
+from .content_document_repo import ContentDocumentPGRepository
+from .content_version_repo import ContentVersionPGRepository
+from .decision_request_repo import DecisionRequestPGRepository
+from .human_action_repo import HumanActionPGRepository
+from .import_batch_repo import ImportBatchPGRepository
+from .locale_content_repo import LocaleContentPGRepository
+from .media_asset_repo import MediaAssetPGRepository
+from .teaser_repo import TeaserPGRepository
 from .lead_handoff_repo import LeadHandoffPGRepository
 from .marketing_connection_repo import MarketingConnectionPGRepository
 from .monitoring_event_repo import MonitoringEventPGRepository
@@ -24,6 +34,16 @@ _REPOSITORY_CLASSES = (
     OperationAttemptPGRepository,
     OutboxEventPGRepository,
     MonitoringEventPGRepository,
+    ApprovalDecisionPGRepository,
+    ContentCollectionPGRepository,
+    ContentDocumentPGRepository,
+    ContentVersionPGRepository,
+    DecisionRequestPGRepository,
+    HumanActionPGRepository,
+    ImportBatchPGRepository,
+    LocaleContentPGRepository,
+    MediaAssetPGRepository,
+    TeaserPGRepository,
 )
 
 

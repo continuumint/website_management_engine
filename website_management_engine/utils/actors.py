@@ -41,6 +41,22 @@ ALL_MUTATIONS: FrozenSet[str] = frozenset(
         "prepareLeadHandoff",
         "recordLeadHandoffOutcome",
         "reconcileLeadHandoff",
+        "putContentDraft",
+        "createContentVersion",
+        "importShadowContent",
+        "requestContentReview",
+        "recordContentDecision",
+    }
+)
+
+# E-05 content governance additions.
+CONTENT_MUTATIONS: FrozenSet[str] = frozenset(
+    {
+        "putContentDraft",
+        "createContentVersion",
+        "importShadowContent",
+        "requestContentReview",
+        "recordContentDecision",
     }
 )
 
@@ -51,6 +67,8 @@ HUMAN_DECISION_MUTATIONS: FrozenSet[str] = frozenset(
     {
         "putAssistantConfigVersion",
         "activateAssistantConfig",
+        # E-05: exact-subject content decisions are a human surface.
+        "recordContentDecision",
     }
 )
 
@@ -62,6 +80,10 @@ AGENT_ALLOWED: FrozenSet[str] = frozenset(
         "prepareLeadHandoff",
         "recordLeadHandoffOutcome",
         "reconcileLeadHandoff",
+        # Agents propose content; humans decide (plan §5).
+        "putContentDraft",
+        "importShadowContent",
+        "requestContentReview",
     }
 )
 SCHEDULER_ALLOWED: FrozenSet[str] = frozenset(
@@ -75,8 +97,19 @@ SCHEDULER_ALLOWED: FrozenSet[str] = frozenset(
 # authors sites and configuration versions; approver activates.
 ROLE_ALLOWED: Dict[str, FrozenSet[str]] = {
     OPERATOR: ALL_MUTATIONS,
-    EDITOR: frozenset({"createSite", "putAssistantConfigVersion"}),
-    APPROVER: frozenset({"activateAssistantConfig"}),
+    EDITOR: frozenset(
+        {
+            "createSite",
+            "putAssistantConfigVersion",
+            "putContentDraft",
+            "createContentVersion",
+            "importShadowContent",
+            "requestContentReview",
+        }
+    ),
+    APPROVER: frozenset(
+        {"activateAssistantConfig", "recordContentDecision"}
+    ),
 }
 
 AGENT_PREFIX = "agent:"
@@ -239,6 +272,7 @@ def actor_matches(
     )
 __all__ = [
     "DAY_ONE_ROLES",
+    "CONTENT_MUTATIONS",
     "AGENT_ALLOWED",
     "SCHEDULER_ALLOWED",
     "ROLE_ALLOWED",

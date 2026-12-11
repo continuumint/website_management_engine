@@ -26,6 +26,16 @@ ENTITY_TYPES = (
     "operation_attempt",
     "outbox_event",
     "monitoring_event",
+    "content_collection",
+    "content_document",
+    "locale_content",
+    "content_version",
+    "media_asset",
+    "teaser",
+    "import_batch",
+    "decision_request",
+    "approval_decision",
+    "human_action",
 )
 
 _repo_registry: Dict[str, Dict[str, EntityRepository]] = {"postgresql": {}}

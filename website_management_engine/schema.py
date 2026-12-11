@@ -21,15 +21,28 @@ from .mutations.assistant_session import (
 )
 from .mutations.create_site import CreateSite
 from .mutations.create_tenant import CreateTenant
+from .mutations.create_content_version import CreateContentVersion
+from .mutations.import_shadow_content import ImportShadowContent
 from .mutations.lead_handoff import (
     PrepareLeadHandoff,
     ReconcileLeadHandoff,
     RecordLeadHandoffOutcome,
 )
+from .mutations.record_content_decision import RecordContentDecision
+from .mutations.request_content_review import RequestContentReview
 from .mutations.put_assistant_config_version import PutAssistantConfigVersion
+from .mutations.put_content_draft import PutContentDraft
 from .queries.assistant_config_version import (
     resolve_assistant_config_versions_by_site,
 )
+from .queries.content_document import (
+    resolve_content_document,
+    resolve_content_document_list,
+)
+from .queries.content_version import (
+    resolve_content_document_versions_by_document,
+)
+from .queries.decision_request import resolve_decision_request_list
 from .queries.lead_handoff import (
     resolve_lead_handoff,
     resolve_lead_handoff_list,
@@ -43,6 +56,16 @@ from .queries.state_transition import resolve_state_transitions_by_subject
 from .types.assistant_config_version import (
     AssistantConfigVersionListType,
     AssistantConfigVersionType,
+)
+from .types.content import (
+    ContentDocumentListType,
+    ContentDocumentType,
+    ContentVersionListType,
+    LocaleContentType,
+)
+from .types.decision_request import (
+    DecisionRequestListType,
+    DecisionRequestType,
 )
 from .types.engine_error import EngineErrorType
 from .types.site_readiness import SiteReadinessType
@@ -68,6 +91,12 @@ def type_class():
         StateTransitionListType,
         SiteReadinessType,
         EngineErrorType,
+        ContentDocumentType,
+        ContentDocumentListType,
+        LocaleContentType,
+        ContentVersionListType,
+        DecisionRequestType,
+        DecisionRequestListType,
     ]
 
 class Query(ObjectType):
@@ -112,6 +141,29 @@ class Query(ObjectType):
         page_number=Int(required=False),
         limit=Int(required=False),
     )
+    content_document = Field(
+        ContentDocumentType,
+        document_uuid=ID(required=True),
+    )
+    content_document_list = Field(
+        ContentDocumentListType,
+        site_uuid=String(required=False),
+        document_type=String(required=False),
+        page_number=Int(required=False),
+        limit=Int(required=False),
+    )
+    content_document_versions_by_document = Field(
+        ContentVersionListType,
+        document_uuid=ID(required=True),
+        page_number=Int(required=False),
+        limit=Int(required=False),
+    )
+    decision_request_list = Field(
+        DecisionRequestListType,
+        status=String(required=False),
+        page_number=Int(required=False),
+        limit=Int(required=False),
+    )
 
     def resolve_ping(self, info: ResolveInfo) -> str:
         return "pong"
@@ -147,6 +199,20 @@ class Query(ObjectType):
     ):
         return resolve_state_transitions_by_subject(info, **kwargs)
 
+    def resolve_content_document(self, info: ResolveInfo, **kwargs: Any):
+        return resolve_content_document(info, **kwargs)
+
+    def resolve_content_document_list(self, info: ResolveInfo, **kwargs: Any):
+        return resolve_content_document_list(info, **kwargs)
+
+    def resolve_content_document_versions_by_document(
+        self, info: ResolveInfo, **kwargs: Any
+    ):
+        return resolve_content_document_versions_by_document(info, **kwargs)
+
+    def resolve_decision_request_list(self, info: ResolveInfo, **kwargs: Any):
+        return resolve_decision_request_list(info, **kwargs)
+
 
 class Mutations(ObjectType):
     create_tenant = CreateTenant.Field()
@@ -158,6 +224,12 @@ class Mutations(ObjectType):
     prepare_lead_handoff = PrepareLeadHandoff.Field()
     record_lead_handoff_outcome = RecordLeadHandoffOutcome.Field()
     reconcile_lead_handoff = ReconcileLeadHandoff.Field()
+    put_content_draft = PutContentDraft.Field()
+    create_content_version = CreateContentVersion.Field()
+    import_shadow_content = ImportShadowContent.Field()
+    request_content_review = RequestContentReview.Field()
+    record_content_decision = RecordContentDecision.Field()
+
 
 
 __all__ = ["Query", "Mutations", "type_class"]

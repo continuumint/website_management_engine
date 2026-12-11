@@ -1143,3 +1143,340 @@ def test_e03_retention_flag_pii_free_and_idempotent(cert_env, seeded, monkeypatc
             assert PHONE_VALUE_RE.search(rendered) is None
     finally:
         session.close()
+
+
+# ---------------------------------------------------------------------------
+# E-05 content governance + human review (phase 3). Appended additively.
+# The runtime role (non-superuser, no BYPASSRLS) drives every mutation
+# with SET LOCAL tenant context, so writes prove RLS-readability of the
+# new tables and cross-tenant invisibility by construction.
+# ---------------------------------------------------------------------------
+
+E05_PARTITION_A = PART_A
+E05_PARTITION_B = PART_B
+
+
+def test_e05_new_tables_rls_enabled_forced_with_partition_policy(cert_env):
+    from website_management_engine.utils.rls import _CONTENT_RLS_TABLES
+
+    with cert_env.owner_engine.connect() as conn:
+        for table_name in _CONTENT_RLS_TABLES:
+            full = prefixed_table_name(table_name)
+            row = _rows(
+                conn,
+                "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
+                "WHERE relname = :n AND relnamespace = "
+                "(SELECT oid FROM pg_namespace WHERE nspname = 'public')",
+                {"n": full},
+            )
+            assert row == [(True, True)], full
+            policy = _rows(
+                conn,
+                "SELECT policyname FROM pg_policies "
+                "WHERE schemaname = 'public' AND tablename = :n "
+                "AND policyname = :pn",
+                {"n": full, "pn": POLICY_NAME},
+            )
+            assert policy, f"{full} missing {POLICY_NAME}"
+
+
+def prefixed_table_name(table_name):
+    from website_management_engine.models.postgresql.base import prefixed_table
+    return prefixed_table(table_name)
+
+
+def _e05_seed_collection(cert_env, seeded, label):
+    """One content collection under the tenant's RLS context."""
+    from website_management_engine.models.repositories import get_repo
+    from website_management_engine.utils.rls import set_rls_context
+
+    session = cert_env.new_session()
+    set_rls_context(session, seeded[label]["partition"])
+    collection = get_repo("content_collection").insert(
+        session,
+        partition_key=seeded[label]["partition"],
+        site_uuid=seeded[label]["site_uuid"],
+        name="Pages",
+        slug="pages",
+        source="manual",
+        actor={"principal": OWNER_PRINCIPAL},
+    )
+    session.commit()
+    collection_uuid = collection.collection_uuid
+    session.close()
+    return collection_uuid
+
+
+def test_e05_agent_principal_rejected_at_content_decision_endpoint(
+    cert_env, mutation_env, seeded
+):
+    """E-AUTH-01 over E-05: an agent principal (and one wearing a
+    misleading human role) is rejected at recordContentDecision, and a
+    caller-supplied approved_by is rejected for the approver too."""
+    from website_management_engine.mutations.record_content_decision import (
+        RecordContentDecision,
+    )
+
+    agent = RecordContentDecision.mutate(
+        None,
+        SimpleNamespace(
+            context=_actor_context(
+                E05_PARTITION_A, user_id="agent:runtime-1", roles=("agent",)
+            )
+        ),
+        request_uuid="nonexistent",
+        action="approve",
+        subject_hash="0" * 64,
+    )
+    assert error_code(agent) == "FORBIDDEN"
+    poisoned = RecordContentDecision.mutate(
+        None,
+        SimpleNamespace(
+            context=_actor_context(
+                E05_PARTITION_A,
+                user_id="agent:runtime-1",
+                roles=("approver",),
+            )
+        ),
+        request_uuid="nonexistent",
+        action="approve",
+        subject_hash="0" * 64,
+    )
+    assert error_code(poisoned) == "FORBIDDEN"
+    approved_by = RecordContentDecision.mutate(
+        None,
+        SimpleNamespace(context=_actor_context(E05_PARTITION_A)),
+        request_uuid="nonexistent",
+        action="approve",
+        subject_hash="0" * 64,
+        approved_by="someone-else",
+    )
+    assert error_code(approved_by) == "FORBIDDEN"
+    with tenant_scope(cert_env, E05_PARTITION_A) as conn:
+        assert (
+            _scalar(conn, "SELECT COUNT(*) FROM wme_approval_decisions") == 0
+        )
+
+
+def test_e05_full_content_decision_flow_under_rls(mutation_env, cert_env, seeded):
+    """putContentDraft -> createContentVersion -> requestContentReview ->
+    recordContentDecision, with stale subject hash and stale CAS both
+    rejected as STALE_SUBJECT, the decided actor server-derived, and
+    decisionRequestList as the readable history."""
+    from sqlalchemy import text as sql_text
+    from website_management_engine.mutations.create_content_version import (
+        CreateContentVersion,
+    )
+    from website_management_engine.mutations.put_content_draft import (
+        PutContentDraft,
+    )
+    from website_management_engine.mutations.record_content_decision import (
+        RecordContentDecision,
+    )
+    from website_management_engine.mutations.request_content_review import (
+        RequestContentReview,
+    )
+    from website_management_engine.queries.decision_request import (
+        resolve_decision_request_list,
+    )
+    from website_management_engine.utils.rls import set_rls_context
+
+    partition = seeded["A"]["partition"]
+    collection_uuid = _e05_seed_collection(cert_env, seeded, "A")
+    session = mutation_env.session
+    set_rls_context(session, partition)
+
+    draft = run_mutation(
+        mutation_env, partition, PutContentDraft,
+        site_uuid=seeded["A"]["site_uuid"],
+        collection_uuid=collection_uuid,
+        slug=f"about-{uuid4().hex[:8]}",
+        title="About",
+        content={"body": "certified flow"},
+    )
+    assert draft.error is None, draft.error.message
+    document_uuid = draft.content_document.document_uuid
+
+    stale_draft = run_mutation(
+        mutation_env, partition, PutContentDraft,
+        document_uuid=document_uuid,
+        locale="en",
+        content={"body": "stale"},
+        expected_revision=99,
+    )
+    assert error_code(stale_draft) == "STALE_SUBJECT"
+
+    version = run_mutation(
+        mutation_env, partition, CreateContentVersion,
+        document_uuid=document_uuid, locale="en",
+    )
+    assert version.error is None and version.replayed is False
+    replay = run_mutation(
+        mutation_env, partition, CreateContentVersion,
+        document_uuid=document_uuid, locale="en",
+    )
+    assert replay.error is None and replay.replayed is True
+    assert (
+        replay.content_version.version_uuid
+        == version.content_version.version_uuid
+    )
+
+    request = run_mutation(
+        mutation_env, partition, RequestContentReview,
+        subject_uuid=version.content_version.version_uuid,
+    )
+    assert request.error is None
+    subject_hash = version.content_version.content_hash
+
+    wrong_hash = run_mutation(
+        mutation_env, partition, RecordContentDecision,
+        request_uuid=request.decision_request.request_uuid,
+        action="approve",
+        subject_hash="f" * 64,
+        destination="workbench",
+    )
+    assert error_code(wrong_hash) == "STALE_SUBJECT"
+    stale_revision = run_mutation(
+        mutation_env, partition, RecordContentDecision,
+        request_uuid=request.decision_request.request_uuid,
+        action="approve",
+        subject_hash=subject_hash,
+        expected_revision=999,
+    )
+    assert error_code(stale_revision) == "STALE_SUBJECT"
+
+    decided = run_mutation(
+        mutation_env, partition, RecordContentDecision,
+        request_uuid=request.decision_request.request_uuid,
+        action="approve",
+        subject_hash=subject_hash,
+        destination="workbench",
+    )
+    assert decided.error is None, decided.error.message
+    assert decided.decision.decided_by == OWNER_PRINCIPAL
+    assert decided.decision.actor_kind == "person"
+    assert decided.decision.subject_hash == subject_hash
+    assert decided.decision_request.status == "decided"
+
+    # A second decision over the decided request conflicts.
+    again = run_mutation(
+        mutation_env, partition, RecordContentDecision,
+        request_uuid=request.decision_request.request_uuid,
+        action="reject",
+        subject_hash=subject_hash,
+    )
+    assert error_code(again) == "CONFLICT"
+
+    # History: decisionRequestList under the runtime role's RLS scope.
+    set_rls_context(session, partition)
+    info = SimpleNamespace(context=_actor_context(partition))
+    requests = resolve_decision_request_list(info, status="decided")
+    assert any(
+        item.subject_hash == subject_hash
+        for item in requests.decision_request_list
+    )
+    requests = resolve_decision_request_list(info, status="pending")
+    assert requests.decision_request_list == []
+
+    # Provenance and exact subject binding landed in the audit tables.
+    with tenant_scope(cert_env, partition) as conn:
+        assert (
+            _scalar(
+                conn,
+                "SELECT COUNT(*) FROM wme_human_actions "
+                "WHERE actor_principal = :who AND subject_hash = :h",
+                {"who": OWNER_PRINCIPAL, "h": subject_hash},
+            )
+            == 1
+        )
+        source_hash = _scalar(
+            conn,
+            "SELECT source_hash FROM wme_content_versions "
+            "WHERE content_hash = :h",
+            {"h": subject_hash},
+        )
+    assert source_hash is None  # manual snapshot carries no git hash
+
+
+def test_e05_shadow_import_repeatable_under_rls(mutation_env, cert_env, seeded):
+    """Re-importing the same pinned commit is a replay: one batch, one
+    collection, one document, one version; provenance carries the
+    pinned commit and source hash; nothing new appears from the
+    second call."""
+    from website_management_engine.mutations.import_shadow_content import (
+        ImportShadowContent,
+    )
+    from website_management_engine.utils.rls import set_rls_context
+
+    partition = seeded["A"]["partition"]
+    pinned_commit = uuid4().hex
+    source_hash = "c" * 64
+    documents = [
+        {
+            "collection": {"name": "Imported", "slug": "imported"},
+            "slug": f"imported-{uuid4().hex[:8]}",
+            "title": "Imported",
+            "locale": "en",
+            "content": {"body": "shadow"},
+        }
+    ]
+    args = dict(
+        site_uuid=seeded["A"]["site_uuid"],
+        source_type="git",
+        source_ref="https://git.example/site",
+        pinned_commit=pinned_commit,
+        source_hash=source_hash,
+        documents=documents,
+    )
+    first = run_mutation(mutation_env, partition, ImportShadowContent, **args)
+    assert first.error is None, first.error.message
+    assert first.replayed is False
+    assert first.import_batch.pinned_commit == pinned_commit
+    assert first.import_batch.source_hash == source_hash
+    replay = run_mutation(mutation_env, partition, ImportShadowContent, **args)
+    assert replay.error is None and replay.replayed is True
+    assert replay.import_batch.batch_uuid == first.import_batch.batch_uuid
+    with tenant_scope(cert_env, partition) as conn:
+        assert (
+            _scalar(
+                conn,
+                "SELECT COUNT(*) FROM wme_import_batches WHERE pinned_commit = :c",
+                {"c": pinned_commit},
+            )
+            == 1
+        )
+        assert (
+            _scalar(
+                conn,
+                "SELECT COUNT(*) FROM wme_content_versions "
+                "WHERE source_ref = :r AND source_hash = :h",
+                {"r": "https://git.example/site", "h": source_hash},
+            )
+            == 1
+        )
+        counts = _rows(
+            conn,
+            "SELECT (SELECT COUNT(*) FROM wme_content_collections), "
+            "(SELECT COUNT(*) FROM wme_content_documents)",
+        )
+        assert counts[0][0] == counts[0][1]
+
+
+def test_e05_versions_have_no_mutation_path_under_rls(mutation_env, seeded):
+    """The only version writer is insert-only: a repository-level
+    update attempt refuses, and a same-hash create replays instead of
+    duplicating (proven above in the flow test)."""
+    import pytest as _pytest
+    from website_management_engine.models.repositories import get_repo
+    from website_management_engine.utils.rls import set_rls_context
+
+    partition = seeded["A"]["partition"]
+    session = mutation_env.session
+    set_rls_context(session, partition)
+    with _pytest.raises(ValueError):
+        get_repo("content_version").insert_update(
+            SimpleNamespace(context=_actor_context(partition)),
+            partition_key=partition,
+            version_uuid="nonexistent",
+            content={"body": "tampered"},
+        )

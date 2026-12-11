@@ -31,6 +31,10 @@ QUERY_ACTIONS = (
     {"action": "leadHandoffList", "label": "View Lead Handoff List"},
     {"action": "stateTransitionsBySubject", "label": "View State Transitions"},
     {"action": "siteReadiness", "label": "View Site Readiness"},
+    {"action": "contentDocument", "label": "View Content Document"},
+    {"action": "contentDocumentList", "label": "View Content Document List"},
+    {"action": "contentDocumentVersionsByDocument", "label": "View Content Versions"},
+    {"action": "decisionRequestList", "label": "View Decision Requests"},
 )
 
 MUTATION_ACTIONS = (
@@ -43,6 +47,11 @@ MUTATION_ACTIONS = (
     {"action": "prepareLeadHandoff", "label": "Prepare Lead Handoff"},
     {"action": "recordLeadHandoffOutcome", "label": "Record Lead Handoff Outcome"},
     {"action": "reconcileLeadHandoff", "label": "Reconcile Lead Handoff"},
+    {"action": "putContentDraft", "label": "Put Content Draft"},
+    {"action": "createContentVersion", "label": "Create Content Version"},
+    {"action": "importShadowContent", "label": "Import Shadow Content"},
+    {"action": "requestContentReview", "label": "Request Content Review"},
+    {"action": "recordContentDecision", "label": "Record Content Decision"},
 )
 
 
