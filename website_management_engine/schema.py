@@ -43,6 +43,20 @@ from .mutations.improvement import (
     AssignDomain,
 )
 from .mutations.accept_enhancement_proposal import AcceptEnhancementProposal
+from .mutations.social import (
+    BeginSocialPublication,
+    CreateSocialPostDraft,
+    FreezeSocialPostVersion,
+    LinkSocialAccount,
+    RecordSocialPublicationObservation,
+    ReconcileSocialPublication,
+)
+from .queries.social import (
+    resolve_social_accounts_by_site,
+    resolve_social_post_drafts_by_site,
+    resolve_social_post_versions_by_draft,
+    resolve_social_publications_by_version,
+)
 from .queries.improvement import (
     resolve_geo_observation_list,
     resolve_content_insight_list,
@@ -142,6 +156,16 @@ from .types.measurement import (
     MetricsSnapshotListType,
     MetricsSnapshotType,
 )
+from .types.social import (
+    SocialAccountConnectionListType,
+    SocialAccountConnectionType,
+    SocialPostDraftListType,
+    SocialPostDraftType,
+    SocialPostVersionListType,
+    SocialPostVersionType,
+    SocialPublicationListType,
+    SocialPublicationType,
+)
 
 
 def type_class():
@@ -188,6 +212,14 @@ def type_class():
         GithubRepositoryListType,
         DomainAssignmentType,
         DomainAssignmentListType,
+        SocialAccountConnectionType,
+        SocialAccountConnectionListType,
+        SocialPostDraftType,
+        SocialPostDraftListType,
+        SocialPostVersionType,
+        SocialPostVersionListType,
+        SocialPublicationType,
+        SocialPublicationListType,
     ]
 
 class Query(ObjectType):
@@ -330,6 +362,30 @@ class Query(ObjectType):
         page_number=Int(required=False),
         limit=Int(required=False),
     )
+    social_post_drafts_by_site = Field(
+        SocialPostDraftListType,
+        site_uuid=String(required=False),
+        page_number=Int(required=False),
+        limit=Int(required=False),
+    )
+    social_post_versions_by_draft = Field(
+        SocialPostVersionListType,
+        draft_uuid=ID(required=True),
+        page_number=Int(required=False),
+        limit=Int(required=False),
+    )
+    social_publications_by_version = Field(
+        SocialPublicationListType,
+        version_uuid=ID(required=True),
+        page_number=Int(required=False),
+        limit=Int(required=False),
+    )
+    social_accounts_by_site = Field(
+        SocialAccountConnectionListType,
+        site_uuid=String(required=False),
+        page_number=Int(required=False),
+        limit=Int(required=False),
+    )
 
     def resolve_ping(self, info: ResolveInfo) -> str:
         return "pong"
@@ -425,6 +481,15 @@ class Query(ObjectType):
     ):
         return resolve_metrics_snapshot_list(info, **kwargs)
 
+    def resolve_social_post_drafts_by_site(self, info: ResolveInfo, **kwargs: Any):
+        return resolve_social_post_drafts_by_site(info, **kwargs)
+    def resolve_social_post_versions_by_draft(self, info: ResolveInfo, **kwargs: Any):
+        return resolve_social_post_versions_by_draft(info, **kwargs)
+    def resolve_social_publications_by_version(self, info: ResolveInfo, **kwargs: Any):
+        return resolve_social_publications_by_version(info, **kwargs)
+    def resolve_social_accounts_by_site(self, info: ResolveInfo, **kwargs: Any):
+        return resolve_social_accounts_by_site(info, **kwargs)
+
 
 class Mutations(ObjectType):
     create_tenant = CreateTenant.Field()
@@ -456,6 +521,12 @@ class Mutations(ObjectType):
     accept_enhancement_proposal = AcceptEnhancementProposal.Field()
     link_github_repository = LinkGithubRepository.Field()
     assign_domain = AssignDomain.Field()
+    link_social_account = LinkSocialAccount.Field()
+    create_social_post_draft = CreateSocialPostDraft.Field()
+    freeze_social_post_version = FreezeSocialPostVersion.Field()
+    begin_social_publication = BeginSocialPublication.Field()
+    record_social_publication_observation = RecordSocialPublicationObservation.Field()
+    reconcile_social_publication = ReconcileSocialPublication.Field()
 
 
 

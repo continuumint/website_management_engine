@@ -173,6 +173,14 @@ def test_frozen_mutation_names_complete():
             "acceptEnhancementProposal",
             "linkGithubRepository",
             "assignDomain",
+            # E-09 social publications (additive; account binding is
+            # person-only, provider execution is out of scope).
+            "linkSocialAccount",
+            "createSocialPostDraft",
+            "freezeSocialPostVersion",
+            "beginSocialPublication",
+            "recordSocialPublicationObservation",
+            "reconcileSocialPublication",
         }
     )
 

@@ -35,6 +35,17 @@ from .marketing_connection import MarketingConnectionModel
 from .monitoring_event import MonitoringEventModel
 from .operation_attempt import OperationAttemptModel
 from .outbox_event import OutboxEventModel
+from .social_account_connection import SocialAccountConnectionModel
+from .social_post_draft import SocialPostDraftModel
+from .social_post_version import SocialPostVersionModel
+from .social_publication import (
+    PUBLICATION_RESULTS,
+    RECONCILIATION_FINDINGS,
+    SOCIAL_LEASE_SECONDS,
+    SOCIAL_PUBLICATION_STATUSES,
+    SocialPublicationModel,
+)
+from .social_publication_observation import SocialPublicationObservationModel
 from .site import SiteModel
 from .state_transition import StateTransitionModel
 from .tenant import TenantModel
@@ -81,4 +92,13 @@ __all__ = [
     "GEOObservationModel",
     "GithubRepositoryModel",
     "InsightEvidenceModel",
+    "PUBLICATION_RESULTS",
+    "RECONCILIATION_FINDINGS",
+    "SOCIAL_LEASE_SECONDS",
+    "SOCIAL_PUBLICATION_STATUSES",
+    "SocialAccountConnectionModel",
+    "SocialPostDraftModel",
+    "SocialPostVersionModel",
+    "SocialPublicationModel",
+    "SocialPublicationObservationModel",
 ]

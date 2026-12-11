@@ -93,6 +93,16 @@ _IMPROVEMENT_RLS_TABLES = (
     "github_repositories",
     "domain_assignments",
 )
+# E-09 social tables (migration 0007). Same pattern: migrations
+# 0002-0006 ran before these tables existed; the runtime audit covers
+# all previous sets.
+_SOCIAL_RLS_TABLES = (
+    "social_account_connections",
+    "social_post_drafts",
+    "social_post_versions",
+    "social_publications",
+    "social_publication_observations",
+)
 
 POLICY_NAME = "tenant_isolation"
 
@@ -162,6 +172,7 @@ def all_rls_tables() -> tuple:
         + _CONTENT_RLS_TABLES
         + _RELEASE_RLS_TABLES
         + _IMPROVEMENT_RLS_TABLES
+        + _SOCIAL_RLS_TABLES
     )
 
 
@@ -238,6 +249,7 @@ __all__ = [
     "_RLS_TABLES",
     "_RELEASE_RLS_TABLES",
     "_MEASUREMENT_RLS_TABLES",
+    "_SOCIAL_RLS_TABLES",
     "all_rls_tables",
     "POLICY_NAME",
     "_PARTITION_KEY_INFO",

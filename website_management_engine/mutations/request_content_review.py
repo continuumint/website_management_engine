@@ -20,7 +20,7 @@ from ..utils.errors import TENANT_SCOPE_INVALID, EngineError
 from ..utils.rls import set_rls_context
 from .common import error_payload
 
-REVIEW_SUBJECT_TYPES = ("content_version",)
+REVIEW_SUBJECT_TYPES = ("content_version", "social_post_version")
 
 
 class RequestContentReview(Mutation):
@@ -44,17 +44,34 @@ class RequestContentReview(Mutation):
                     TENANT_SCOPE_INVALID,
                     f"unsupported review subject_type {subject_type!r}",
                 )
-            version_repo = get_repo("content_version")
-            version_row = version_repo.get(
-                partition_key=partition,
-                version_uuid=str(kwargs["subject_uuid"]),
-            )
-            if version_row is None:
-                raise EngineError(
-                    TENANT_SCOPE_INVALID,
-                    "the requested content version does not exist in this "
-                    "tenant partition",
+            if subject_type == "social_post_version":
+                version_repo = get_repo("social_post_version")
+                version_row = version_repo.get(
+                    partition_key=partition,
+                    version_uuid=str(kwargs["subject_uuid"]),
                 )
+                if version_row is None:
+                    raise EngineError(
+                        TENANT_SCOPE_INVALID,
+                        "the requested social post version does not exist "
+                        "in this tenant partition",
+                    )
+                subject_hash = version_row["post_hash"]
+                default_request_type = "social_post_review"
+            else:
+                version_repo = get_repo("content_version")
+                version_row = version_repo.get(
+                    partition_key=partition,
+                    version_uuid=str(kwargs["subject_uuid"]),
+                )
+                if version_row is None:
+                    raise EngineError(
+                        TENANT_SCOPE_INVALID,
+                        "the requested content version does not exist in "
+                        "this tenant partition",
+                    )
+                subject_hash = version_row["content_hash"]
+                default_request_type = "content_review"
             session = Config.db_session
             set_rls_context(session, partition)
             request_row, replayed = get_repo("decision_request").submit_request(
@@ -63,8 +80,10 @@ class RequestContentReview(Mutation):
                 site_uuid=version_row["site_uuid"],
                 subject_type=subject_type,
                 subject_uuid=str(kwargs["subject_uuid"]),
-                subject_hash=version_row["content_hash"],
-                request_type=str(kwargs.get("request_type") or "content_review"),
+                subject_hash=subject_hash,
+                request_type=str(
+                    kwargs.get("request_type") or default_request_type
+                ),
                 actor=actor,
             )
             session.commit()

@@ -1,3 +1,7 @@
+from .social_account_connection_repo import SocialAccountConnectionRepository
+from .social_post_draft_repo import SocialPostDraftRepository
+from .social_post_version_repo import SocialPostVersionRepository
+from .social_publication_repo import SocialPublicationRepository
 # -*- coding: utf-8 -*-
 """Per-entity PostgreSQL repositories."""
 from .assistant_config_version_repo import AssistantConfigVersionPGRepository
@@ -76,6 +80,10 @@ _REPOSITORY_CLASSES = (
     EnhancementProposalPGRepository,
     GEOObservationPGRepository,
     GithubRepositoryPGRepository,
+    SocialAccountConnectionRepository,
+    SocialPostDraftRepository,
+    SocialPostVersionRepository,
+    SocialPublicationRepository,
 )
 
 

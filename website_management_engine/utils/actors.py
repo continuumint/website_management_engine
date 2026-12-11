@@ -70,6 +70,15 @@ ALL_MUTATIONS: FrozenSet[str] = frozenset(
         "acceptEnhancementProposal",
         "linkGithubRepository",
         "assignDomain",
+        # E-09 social: publishing and observation recording are fenced
+        # runtime work; draft authoring is agent/operator work; account
+        # binding is a person-only provisioning surface (plan §5/§9).
+        "linkSocialAccount",
+        "createSocialPostDraft",
+        "freezeSocialPostVersion",
+        "beginSocialPublication",
+        "recordSocialPublicationObservation",
+        "reconcileSocialPublication",
     }
 )
 
@@ -95,6 +104,9 @@ HUMAN_DECISION_MUTATIONS: FrozenSet[str] = frozenset(
         "recordContentDecision",
         # E-08: proposal acceptance is a human decision surface.
         "acceptEnhancementProposal",
+        # E-09: binding social accounts is a person-only provisioning
+        # decision surface (plan §5/§9).
+        "linkSocialAccount",
     }
 )
 
@@ -114,6 +126,13 @@ AGENT_ALLOWED: FrozenSet[str] = frozenset(
         "beginDeployRun",
         "renewDeployLease",
         "completeDeployRun",
+        # E-09: agents author social drafts, freeze versions, claim
+        # destination publications and record fenced observations;
+        # real provider execution stays outside the engine.
+        "createSocialPostDraft",
+        "freezeSocialPostVersion",
+        "beginSocialPublication",
+        "recordSocialPublicationObservation",
         "appendProviderDeployment",
         # E-08: agents record evidence, interpret it into insights
         # and propose enhancements; acceptance stays human.
@@ -126,8 +145,10 @@ SCHEDULER_ALLOWED: FrozenSet[str] = frozenset(
     {
         "expireAssistantSession",
         "reconcileLeadHandoff",
-        # Lease renewals are scheduler heartbeats (E-06).
+        # Lease renewals are scheduler heartbeats (E-06); publication
+        # reconciliation is the human/scheduler follow-up (E-OPS-01).
         "renewDeployLease",
+        "reconcileSocialPublication",
     }
 )
 
@@ -149,6 +170,9 @@ ROLE_ALLOWED: Dict[str, FrozenSet[str]] = {
             # artifacts; policy puts are the authoring step.
             "putTranslationPolicyVersion",
             "putArtifact",
+            # E-09: editors author social drafts and freeze versions.
+            "createSocialPostDraft",
+            "freezeSocialPostVersion",
         }
     ),
     APPROVER: frozenset(
