@@ -1,6 +1,7 @@
 # Website Management Engine — Development Plan
 
-**Status:** Planning only; no implementation or certification implied.  
+**Status:** Implementation phases 0–8 code-complete, PostgreSQL-certified; external integrations pending. Delivered-state annotations appended to §8 below; operational procedures in [OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md).  
+> Original planning status (v1.0): "Planning only; no implementation or certification implied."
 **Version:** 1.0 · **Date:** December 10, 2026  
 **Project:** `C:\Users\bibo7\gitrepo\continuumint\website_management_engine`
 
@@ -251,6 +252,25 @@ All items below are **not started**. System phase numbers match the architecture
 
 Ad readiness must be provider/account-specific. Prior review identified provider-only credential caching (C28), incomplete live OpenAI Ads certification and no Google Ads adapter. Treat these as Marketing Engine gates to reverify, not changes delivered in this repository.
 
+### 8.1 Delivered-state annotations (appended 2026-12-11)
+
+State as implemented on `master`; the original table above is unchanged. "Code-complete" = the package's model, mutation/query, and test surface exists and passes; it is not a claim that live external integrations exist.
+
+| Work package | Delivered state | Evidence pointer |
+|---|---|---|
+| E-00 Contracts | Code-complete. Pinned SDL with drift test; role/action matrix and principal policy in code. Owner acceptance of tenant/service contracts (the E-00 done-when) remains an open gate. | `website_management_engine/schema_snapshot.graphql`, `website_management_engine/tests/test_schema_snapshot.py`, `utils/actors.py` |
+| E-01 Isolation | Code-complete, PostgreSQL-certified. Migration chain 0001–0007; RLS enabled and forced on 42 tenant tables (verified live on the `wme-pg` container); non-superuser, non-owner runtime role `wme_runtime` (NOSUPERUSER, NOBYPASSRLS) exercised by the certification tests. | `migration/alembic/versions/`, `utils/rls.py` (`create_rls_policies` fails hard), `tests/test_postgres_certification.py`; commits 8690789, ac2ef0e |
+| E-02 Lead records | Code-complete. Records and guarded mutations with stable-key recovery states; no contact-PII columns or payloads anywhere in the engine (E-PII-01). | `models/postgresql/{site,assistant_config_version,assistant_session,lead_handoff}.py`, `mutations/lead_handoff.py` (`prepareLeadHandoff`, `recordLeadHandoffOutcome`, `reconcileLeadHandoff`); commit 8690789 |
+| E-03 Pilot operations | Code-complete at the fixture level: readiness projection, three jobs seeded paused, reconciliation logic. NOT delivered: the live Marketing local-only intake and certified receipt lookup — the E-03 exit gate (§6 register) stays open; live restart/restore with Marketing-local evidence is not rehearsed. | `queries/site_readiness.py` (`siteReadiness`), `rules/{session_expiry,handoff_retention,receipt_reconciliation}.py`; commit 6767bf2 |
+| E-04 Ad boundary | Code-complete as scoped connection/readiness references only; the engine carries no campaign, spend, or decision domain. | `models/postgresql/marketing_connection.py`, `queries/marketing_connection.py` |
+| E-05 Content governance | Code-complete. Draft/version/import with lineage; human decisions bound to the exact subject and hash. | `mutations/{put_content_draft,create_content_version,import_shadow_content,request_content_review,record_content_decision}.py`; commit a2cc536 |
+| E-06 Release integrity | Code-complete. Hash-bound immutable manifests; one fenced deploy claim per run; HMAC-verified, replay-protected, append-only provider observations; wrong-hash and stale-fence denials. | `mutations/release.py` (`freezeReleaseManifest`, `beginDeployRun`, `renewDeployLease`, `completeDeployRun`, `appendProviderDeployment`), `models/repositories/deploy_run_repo.py` (`check_fence`); commit df26a58 |
+| E-07 Locales/measurement | Code-complete. Translation policy versions, artifacts, analytics connections, metrics snapshots; missing/stale sources stay explicit (E-ANA-01). | `mutations/locales_seo.py`, `mutations/measurement.py`; commit 1ba0d75 |
+| E-08 Improvement/operations | Code-complete. GEO evidence, insights with explicit evidence joins, draft-only enhancement proposals, GitHubRepository/DomainAssignment provisioning. | `mutations/improvement.py` (`recordGEOObservation`, `createContentInsight`, `createEnhancementProposal`, `linkGithubRepository`, `assignDomain`); commit e71d4df |
+| E-09 Social | Code-complete at the contract layer. Exact post-hash/destination authorization, one fenced publication claim per (version, destination), fenced verdict recording and reconciliation. NOT delivered: live LinkedIn/X/Bluesky provider execution — real posting is a live-owner action, not yet exercised. | `mutations/social.py` (`linkSocialAccount`, `createSocialPostDraft`, `freezeSocialPostVersion`, `beginSocialPublication`, `recordSocialPublicationObservation`, `reconcileSocialPublication`), `models/repositories/social_publication_repo.py`; commit b88d40d |
+
+Certified test evidence (2026-12-11, local `wme-pg` postgres:16 container): `TEST_DATABASE_URL="postgresql+psycopg2://wme:wme-local@localhost:5432/wme" python -m pytest website_management_engine/website_management_engine/tests -q` → `168 passed, 15 warnings in 7.40s`; unit-only mode → `124 passed, 44 skipped, 2 warnings in 3.70s`. Live RLS audit on that container: 42 of 42 tenant tables have RLS enabled AND forced. Still-pending external gates are unchanged: live Marketing intake, live social providers, live gateway session for the workbench, A2A runtime, and a real model provider (recorded in `AssistantConfigVersion`, not exercised).
+
 ## 9. Validation and release evidence
 
 | Scenario | Required evidence |
@@ -274,3 +294,5 @@ Define retention by record class: short-lived sessions/transcripts, longer conse
 Back up Website Engine and Marketing Engine independently and rehearse mapped-tenant receipt reconciliation after restore. Set measured RPO/RTO; durable ordinary commit is not a promise of zero loss under a nonzero disaster RPO.
 
 Before implementation, assign owners for gateway identity, PostgreSQL/runtime role, public-session binding, Marketing local intake, ad provider certification, model/privacy terms, CI authorization and social accounts. Evidence ownership follows the service boundary. No production resource creation, external posting, ad spend, database migration, or existing-project remediation is authorized by creating this plan.
+
+Operational procedures for this section are delivered in [OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md): environment setup, unknown-write reconciliation, account/provider revocation, unavailable-service behavior, retention, and offboarding/restore gates. Items marked there are live-owner actions the engine deliberately leaves outside its scope.

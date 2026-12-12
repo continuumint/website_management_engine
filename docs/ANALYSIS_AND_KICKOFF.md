@@ -2,6 +2,7 @@
 
 **Status:** Planning analysis; no implementation implied.
 **Version:** 1.0 · **Date:** December 10, 2026
+**Addendum (2026-12-11):** phases 0–1 are delivered exactly as decomposed below; see `DEVELOPMENT_PLAN.md` §8.1 delivered-state annotations and `OPERATIONS_RUNBOOK.md`.
 **Basis:** `website_management_engine/docs/DEVELOPMENT_PLAN.md` v1.0 and
 [architecture v5](C:/Users/bibo7/gitrepo/project_drafts/multi_tenant_website_management/multi-tenant-website-management-architecture.md).
 **Reference inspected read-only:** `C:/Users/bibo7/gitrepo/abacusipllc/supplier_rating_engine`.
