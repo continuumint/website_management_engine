@@ -89,6 +89,14 @@ from .queries.content_version import (
     resolve_content_document_versions_by_document,
 )
 from .queries.decision_request import resolve_decision_request_list
+from .queries.locales_seo import (
+    resolve_artifact_list,
+    resolve_translation_policy_for_site,
+)
+from .queries.measurement import (
+    resolve_analytics_connection_list,
+    resolve_metrics_snapshot_list,
+)
 from .mutations.release import (
     FreezeReleaseManifest,
     BeginDeployRun,
