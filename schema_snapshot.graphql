@@ -710,6 +710,25 @@ type SocialPublicationListType {
   socialPublicationList: [SocialPublicationType]
 }
 
+"""
+Insight evidence join row (E-08, phase 7, read surface v0.8).
+
+The join table carries the multi-source evidence support recorded
+at ``createContentInsight`` time: every insight is supported by
+many MetricsSnapshot rows AND many GEOObservation rows (the single
+FK cannot span two parents, so the explicit join stores the
+``evidence_type`` and the referenced uuid verbatim). The resolver
+runs through the standard tenant-scoped session; RLS on
+``wme_insight_evidence`` (installed in migration 0006) ensures a
+foreign-partition ``insightUuid`` returns no rows.
+"""
+type InsightEvidenceType {
+  partitionKey: String
+  insightUuid: String
+  evidenceType: String
+  evidenceUuid: String
+}
+
 type Query {
   ping: String
   siteReadiness(siteId: ID!): SiteReadinessType
@@ -737,6 +756,7 @@ type Query {
   enhancementProposalList(siteUuid: String, status: String, pageNumber: Int, limit: Int): EnhancementProposalListType
   githubRepositoryList(siteUuid: String, pageNumber: Int, limit: Int): GithubRepositoryListType
   domainAssignmentList(siteUuid: String, pageNumber: Int, limit: Int): DomainAssignmentListType
+  insightEvidenceForInsight(insightUuid: ID!, pageNumber: Int, limit: Int): [InsightEvidenceType]
   socialPostDraftsBySite(siteUuid: String, pageNumber: Int, limit: Int): SocialPostDraftListType
   socialPostVersionsByDraft(draftUuid: ID!, pageNumber: Int, limit: Int): SocialPostVersionListType
   socialPublicationsByVersion(versionUuid: ID!, pageNumber: Int, limit: Int): SocialPublicationListType

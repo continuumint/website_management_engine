@@ -35,6 +35,7 @@ QUERY_ACTIONS = (
     {"action": "contentDocumentList", "label": "View Content Document List"},
     {"action": "contentDocumentVersionsByDocument", "label": "View Content Versions"},
     {"action": "decisionRequestList", "label": "View Decision Requests"},
+    {"action": "insightEvidenceForInsight", "label": "View Insight Evidence"},
 )
 
 MUTATION_ACTIONS = (

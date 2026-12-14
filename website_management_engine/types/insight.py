@@ -119,6 +119,25 @@ class DomainAssignmentListType(ListObjectType):
     domain_assignment_list = List(DomainAssignmentType)
 
 
+class InsightEvidenceType(ObjectType):
+    """Insight evidence join row (E-08, phase 7, read surface v0.8).
+
+    The join table carries the multi-source evidence support recorded
+    at ``createContentInsight`` time: every insight is supported by
+    many MetricsSnapshot rows AND many GEOObservation rows (the single
+    FK cannot span two parents, so the explicit join stores the
+    ``evidence_type`` and the referenced uuid verbatim). The resolver
+    runs through the standard tenant-scoped session; RLS on
+    ``wme_insight_evidence`` (installed in migration 0006) ensures a
+    foreign-partition ``insightUuid`` returns no rows.
+    """
+
+    partition_key = String()
+    insight_uuid = String()
+    evidence_type = String()
+    evidence_uuid = String()
+
+
 __all__ = [
     "GEOObservationType",
     "GEOObservationListType",
@@ -130,4 +149,5 @@ __all__ = [
     "GithubRepositoryListType",
     "DomainAssignmentType",
     "DomainAssignmentListType",
+    "InsightEvidenceType",
 ]

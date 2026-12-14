@@ -618,3 +618,67 @@ def test_acceptance_flow_updates_draft_creates_no_version(seeded):
             {"p": a["partition_key"], "u": proposal_uuid},
         ).scalar()
     assert proposal_status == "accepted"
+
+
+def test_insight_evidence_for_insight_rls_isolates_evidence_joins(seeded):
+    """v0.8 read surface: insightEvidenceForInsight returns the join
+    rows for an own-partition insight and returns [] for an
+    insightUuid that lives in another tenant's partition - RLS on
+    wme_insight_evidence (installed in migration 0006) hides the
+    foreign row from the runtime role, so the read fails closed to an
+    empty list instead of leaking cross-tenant evidence."""
+    a = seeded.data["A"]
+    b = seeded.data["B"]
+    info_a = _op_info(a["partition_key"])
+
+    observation = RecordGEOObservation.mutate(
+        None,
+        info_a,
+        site_uuid=a["site_uuid"],
+        query_cohort="v0.8 evidence cohort",
+        status="cited",
+        citation_refs=["https://example.com/v08"],
+        observed_at="2026-12-09T00:00:00Z",
+    )
+    assert observation.error is None, observation.error
+
+    insight = CreateContentInsight.mutate(
+        None,
+        info_a,
+        site_uuid=a["site_uuid"],
+        hypothesis="v0.8 join-read hypothesis",
+        metrics_snapshot_uuids=[],
+        geo_observation_uuids=[
+            observation.geo_observation.observation_uuid
+        ],
+        confounder_notes={"seasonality": "holiday"},
+    )
+    assert insight.error is None, insight.error
+    insight_uuid = insight.content_insight.insight_uuid
+
+    from website_management_engine.queries.improvement import (
+        resolve_insight_evidence_for_insight,
+    )
+
+    own = resolve_insight_evidence_for_insight(
+        info_a, insight_uuid=insight_uuid
+    )
+    assert len(own) == 1
+    assert own[0].evidence_type == "geo_observation"
+    assert (
+        own[0].evidence_uuid
+        == observation.geo_observation.observation_uuid
+    )
+    assert own[0].partition_key == a["partition_key"]
+    assert own[0].insight_uuid == insight_uuid
+
+    # Tenant B's runtime session sees zero evidence rows for tenant A's
+    # insightUuid; the same uuid queried from the other partition must
+    # return [] even though the join row physically exists in tenant A.
+    info_b = _op_info(b["partition_key"])
+    assert (
+        resolve_insight_evidence_for_insight(
+            info_b, insight_uuid=insight_uuid
+        )
+        == []
+    )

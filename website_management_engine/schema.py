@@ -63,6 +63,7 @@ from .queries.improvement import (
     resolve_enhancement_proposal_list,
     resolve_github_repository_list,
     resolve_domain_assignment_list,
+    resolve_insight_evidence_for_insight,
 )
 from .types.insight import (
     GEOObservationListType,
@@ -75,6 +76,7 @@ from .types.insight import (
     GithubRepositoryType,
     DomainAssignmentListType,
     DomainAssignmentType,
+    InsightEvidenceType,
 )
 from .mutations.put_assistant_config_version import PutAssistantConfigVersion
 from .mutations.put_content_draft import PutContentDraft
@@ -228,7 +230,8 @@ def type_class():
         SocialPostVersionListType,
         SocialPublicationType,
         SocialPublicationListType,
-    ]
+        InsightEvidenceType,
+]
 
 class Query(ObjectType):
     ping = String()
@@ -370,6 +373,12 @@ class Query(ObjectType):
         page_number=Int(required=False),
         limit=Int(required=False),
     )
+    insight_evidence_for_insight = Field(
+        GList(InsightEvidenceType),
+        insight_uuid=ID(required=True),
+        page_number=Int(required=False),
+        limit=Int(required=False),
+    )
     social_post_drafts_by_site = Field(
         SocialPostDraftListType,
         site_uuid=String(required=False),
@@ -483,6 +492,11 @@ class Query(ObjectType):
 
     def resolve_domain_assignment_list(self, info: ResolveInfo, **kwargs: Any):
         return resolve_domain_assignment_list(info, **kwargs)
+
+    def resolve_insight_evidence_for_insight(
+        self, info: ResolveInfo, **kwargs: Any
+    ):
+        return resolve_insight_evidence_for_insight(info, **kwargs)
 
     def resolve_metrics_snapshot_list(
         self, info: ResolveInfo, **kwargs: Any

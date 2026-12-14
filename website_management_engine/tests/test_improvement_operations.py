@@ -536,3 +536,110 @@ def test_domain_assignment_links_and_replays(db_session):
         second.domain_assignment.assignment_uuid
         == first.domain_assignment.assignment_uuid
     )
+
+
+# ----------------------------------------------------------------------
+# Insight evidence join read (v0.8 contract surface)
+# ----------------------------------------------------------------------
+
+from website_management_engine.queries.improvement import (
+    resolve_insight_evidence_for_insight,
+)
+
+
+def test_insight_evidence_for_insight_returns_joined_rows(db_session):
+    """v0.8 read surface: every join row recorded at createContentInsight
+    time is returned exactly as stored - kind + uuid, no aggregation,
+    no inferred shape."""
+    _seed_site(db_session)
+    baseline = _seed_content_version(db_session)
+    observation_a = _record_seeded_observation(db_session)
+    observation_b = _record_seeded_observation(db_session)
+    db_session.commit()
+    snapshot_uuid = uuid4().hex
+    result = _create_insight(
+        geo_uuid=observation_a.observation_uuid,
+        baseline_content_version_uuid=baseline,
+    )
+    assert result.error is None, result.error
+    insight_uuid = result.content_insight.insight_uuid
+    # The join table only records the evidence reference - the read
+    # surface mirrors that exactly. Seeding extra join rows directly
+    # covers both evidence_type kinds without dragging the full
+    # MetricsSnapshot write path into a SQLite fixture.
+    db_session.add(
+        InsightEvidenceModel(
+            partition_key=PARTITION,
+            insight_uuid=insight_uuid,
+            evidence_type="geo_observation",
+            evidence_uuid=observation_b.observation_uuid,
+        )
+    )
+    db_session.add(
+        InsightEvidenceModel(
+            partition_key=PARTITION,
+            insight_uuid=insight_uuid,
+            evidence_type="metrics_snapshot",
+            evidence_uuid=snapshot_uuid,
+        )
+    )
+    db_session.commit()
+
+    rows = resolve_insight_evidence_for_insight(
+        _info(), insight_uuid=insight_uuid
+    )
+    assert len(rows) == 3
+    types_uuids = {(r.evidence_type, r.evidence_uuid) for r in rows}
+    assert types_uuids == {
+        ("geo_observation", observation_a.observation_uuid),
+        ("geo_observation", observation_b.observation_uuid),
+        ("metrics_snapshot", snapshot_uuid),
+    }
+    assert {r.evidence_type for r in rows} == {
+        "geo_observation",
+        "metrics_snapshot",
+    }
+    for row in rows:
+        assert row.partition_key == PARTITION
+        assert row.insight_uuid == insight_uuid
+
+
+def test_insight_evidence_for_insight_returns_empty_when_unknown(db_session):
+    """No insight with the given uuid in the active tenant scope - the
+    resolver returns [] (RLS fails closed on the join table)."""
+    _seed_site(db_session)
+    assert (
+        resolve_insight_evidence_for_insight(
+            _info(), insight_uuid="no-such-insight"
+        )
+        == []
+    )
+
+
+def test_insight_evidence_for_insight_isolates_partition(db_session):
+    """Cross-partition insightUuid returns no rows even when the same
+    uuid exists in another tenant partition (RLS-equivalent guard at
+    the SQL layer via partition_key filter on the join table)."""
+    _seed_site(db_session)
+    foreign_observation = _record_seeded_observation(
+        db_session, OTHER_PARTITION
+    )
+    db_session.commit()
+    foreign_insight = _create_insight(
+        geo_uuid=foreign_observation.observation_uuid,
+        info=_info(OTHER_PARTITION),
+    )
+    assert foreign_insight.error is None
+    foreign_uuid = foreign_insight.content_insight.insight_uuid
+    assert (
+        db_session.query(InsightEvidenceModel)
+        .filter_by(insight_uuid=foreign_uuid)
+        .count()
+        == 1
+    )
+    assert (
+        resolve_insight_evidence_for_insight(
+            _info(), insight_uuid=foreign_uuid
+        )
+        == []
+    )
