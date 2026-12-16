@@ -7,11 +7,17 @@ accepts ``approved_by``, a client-supplied partition, or a role list
 (plan §5). Agents and schedulers are structurally denied at human
 decision surfaces even when their claims name a human role; visitors
 are not principals at all and authorize nothing.
+
+One authoring surface is owner-configurable: ``putContentDraft`` lets
+agents propose by default (plan §6 E-05: agents propose, humans
+decide); ``WMS_CONTENT_DRAFT_ACTOR=person-only`` removes agents from
+that seat for a deployment.
 """
 from __future__ import print_function
 
 __author__ = "bibow"
 
+import os
 from typing import Any, Dict, FrozenSet
 
 from .errors import (
@@ -186,9 +192,30 @@ ROLE_ALLOWED: Dict[str, FrozenSet[str]] = {
     ),
 }
 
+# Owner policy for who may author content drafts through
+# putContentDraft. Unset = the plan default (agents propose, humans
+# decide). person-only = the owner's strict mode (plan §6 E-05).
+DRAFT_ACTOR_POLICY_ENV = "WMS_CONTENT_DRAFT_ACTOR"
+AGENT_OR_HUMAN = "agent-or-human"
+PERSON_ONLY = "person-only"
+DRAFT_ACTOR_POLICIES = (AGENT_OR_HUMAN, PERSON_ONLY)
+
 AGENT_PREFIX = "agent:"
 SCHEDULER_PREFIX = "scheduler:"
 VISITOR_PREFIX = "visitor:"
+
+
+def draft_actor_policy() -> str:
+    """The owner's putContentDraft actor policy, read per request so a
+    changed environment applies to the next call.
+
+    An unrecognized value fails closed to person-only: a typo may take
+    agent authority away, never grant it.
+    """
+    raw = str(os.environ.get(DRAFT_ACTOR_POLICY_ENV) or "").strip().lower()
+    if not raw:
+        return AGENT_OR_HUMAN
+    return raw if raw in DRAFT_ACTOR_POLICIES else PERSON_ONLY
 
 
 def is_service_principal(principal: Any, roles: Any = None) -> bool:
@@ -303,6 +330,13 @@ def authorize(info: Any, mutation: str) -> Dict[str, Any]:
                 f"agent/scheduler principal {actor['principal']!r} may not "
                 f"run the human decision mutation {mutation}",
             )
+        if mutation == "putContentDraft" and draft_actor_policy() == PERSON_ONLY:
+            raise EngineError(
+                FORBIDDEN,
+                f"agent/scheduler principal {actor['principal']!r} may not "
+                f"run {mutation}: {DRAFT_ACTOR_POLICY_ENV}=person-only "
+                f"keeps drafting person-only (plan §6 E-05)",
+            )
         allowed = AGENT_ALLOWED if actor["kind"] == "agent" else SCHEDULER_ALLOWED
         if mutation not in allowed:
             raise EngineError(
@@ -345,6 +379,11 @@ def actor_matches(
         str(actor.get("on_behalf_of") or ""),
     )
 __all__ = [
+    "AGENT_OR_HUMAN",
+    "DRAFT_ACTOR_POLICIES",
+    "DRAFT_ACTOR_POLICY_ENV",
+    "PERSON_ONLY",
+    "draft_actor_policy",
     "DAY_ONE_ROLES",
     "CONTENT_MUTATIONS",
     "AGENT_ALLOWED",

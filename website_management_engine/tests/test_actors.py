@@ -13,6 +13,7 @@ from website_management_engine.utils.actors import (
     ALL_MUTATIONS,
     authorize,
     derive_partition,
+    draft_actor_policy,
     is_service_principal,
     principal_kind,
 )
@@ -191,3 +192,50 @@ def test_exit_code_mapping():
     assert exit_code_for("STALE_SUBJECT") == 1
     assert exit_code_for("CONFLICT") == 1
     assert exit_code_for(PENDING_RECONCILIATION) == EXIT_PENDING_RECONCILIATION == 4
+
+# WMS_CONTENT_DRAFT_ACTOR (plan §6 E-05 owner option): the default
+# keeps agents proposing drafts; person-only removes them from that
+# one seat. Read per request, so a changed environment applies to the
+# next call without a restart.
+
+
+def test_draft_actor_policy_default_keeps_agents_proposing(monkeypatch):
+    monkeypatch.delenv("WMS_CONTENT_DRAFT_ACTOR", raising=False)
+    assert draft_actor_policy() == "agent-or-human"
+    assert authorize(info(AGENT), "putContentDraft")["kind"] == "agent"
+
+
+@pytest.mark.parametrize("value", ["person-only", " Person-Only "])
+def test_draft_actor_policy_person_only_rejects_agents(monkeypatch, value):
+    monkeypatch.setenv("WMS_CONTENT_DRAFT_ACTOR", value)
+    with pytest.raises(EngineError) as denied:
+        authorize(info(AGENT), "putContentDraft")
+    assert denied.value.code == "FORBIDDEN"
+    assert "person-only" in denied.value.message
+    # People keep the seat; the policy removes agents, not drafting.
+    assert authorize(info(OPERATOR), "putContentDraft")["kind"] == "person"
+    # The default agent surfaces are untouched by the draft policy.
+    assert authorize(info(AGENT), "importShadowContent")["kind"] == "agent"
+    with pytest.raises(EngineError) as still_human:
+        authorize(info(AGENT), "recordContentDecision")
+    assert still_human.value.code == "FORBIDDEN"
+
+
+@pytest.mark.parametrize("value", ["persons-only", "human-only", "1"])
+def test_draft_actor_policy_unknown_value_fails_closed(monkeypatch, value):
+    monkeypatch.setenv("WMS_CONTENT_DRAFT_ACTOR", value)
+    assert draft_actor_policy() == "person-only"
+    with pytest.raises(EngineError) as denied:
+        authorize(info(AGENT), "putContentDraft")
+    assert denied.value.code == "FORBIDDEN"
+    assert authorize(info(OPERATOR), "putContentDraft")["kind"] == "person"
+
+
+def test_draft_actor_policy_is_read_per_request(monkeypatch):
+    monkeypatch.setenv("WMS_CONTENT_DRAFT_ACTOR", "person-only")
+    with pytest.raises(EngineError):
+        authorize(info(AGENT), "putContentDraft")
+    monkeypatch.setenv("WMS_CONTENT_DRAFT_ACTOR", "agent-or-human")
+    assert authorize(info(AGENT), "putContentDraft")["kind"] == "agent"
+    monkeypatch.delenv("WMS_CONTENT_DRAFT_ACTOR")
+    assert draft_actor_policy() == "agent-or-human"

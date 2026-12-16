@@ -202,6 +202,57 @@ def test_put_content_draft_stale_revision_rejected(db_session, operator_info):
     assert stored == {"body": "v1"}
 
 
+def test_put_content_draft_actor_policy_default_and_person_only(
+    db_session, agent_info, operator_info, monkeypatch
+):
+    seed_site(db_session)
+    from website_management_engine.models.repositories import get_repo
+
+    collection = get_repo("content_collection").insert(
+        db_session,
+        partition_key="ep1#part1",
+        site_uuid="site1",
+        name="Pages",
+        slug="pages",
+        source="manual",
+        actor={"principal": "op#1"},
+    )
+    db_session.commit()
+    monkeypatch.delenv("WMS_CONTENT_DRAFT_ACTOR", raising=False)
+    draft = dict(
+        site_uuid="site1",
+        collection_uuid=collection.collection_uuid,
+        slug="agent-draft",
+        title="Agent Draft",
+        content={"body": "proposed by the agent"},
+    )
+    # Default (plan §6 E-05): the agent proposes; humans still decide.
+    proposed = PutContentDraft.mutate(None, agent_info, **draft)
+    assert proposed.error is None, proposed.error
+    assert proposed.content_document.slug == "agent-draft"
+    monkeypatch.setenv("WMS_CONTENT_DRAFT_ACTOR", "person-only")
+    denied = PutContentDraft.mutate(
+        None,
+        agent_info,
+        document_uuid=proposed.content_document.document_uuid,
+        locale="en",
+        content={"body": "agent revision"},
+        expected_revision=proposed.content_document.revision,
+    )
+    assert err_code(denied) == "FORBIDDEN"
+    # The person keeps authoring under the strict policy.
+    revised = PutContentDraft.mutate(
+        None,
+        operator_info,
+        document_uuid=proposed.content_document.document_uuid,
+        locale="en",
+        content={"body": "operator revision"},
+        expected_revision=proposed.content_document.revision,
+    )
+    assert revised.error is None, revised.error
+    assert revised.locale_content.content == {"body": "operator revision"}
+
+
 def test_create_content_version_idempotent_and_immutable(
     db_session, operator_info
 ):
