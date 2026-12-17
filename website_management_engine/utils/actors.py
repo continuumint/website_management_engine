@@ -8,6 +8,11 @@ accepts ``approved_by``, a client-supplied partition, or a role list
 decision surfaces even when their claims name a human role; visitors
 are not principals at all and authorize nothing.
 
+People come with the identity module's claims: a tenant admin holds the
+``tenant_admin`` role for the selected tenant and runs every mutation but
+``createTenant``; a platform admin (``is_admin`` true) runs every mutation.
+The operator keeps the tenant admin's reach.
+
 One authoring surface is owner-configurable: ``putContentDraft`` lets
 agents propose by default (plan §6 E-05: agents propose, humans
 decide); ``WMS_CONTENT_DRAFT_ACTOR=person-only`` removes agents from
@@ -29,10 +34,13 @@ from .errors import (
 )
 
 # Day-one roles (architecture §8). The pilot allows one person holding
-# several roles; the operator is the day-one superset.
+# several roles; the operator is the day-one superset. The tenant admin
+# is the identity module's role for a signed-in administrator of the
+# selected tenant (identity plan §7).
 OPERATOR = "operator"
 EDITOR = "editor"
 APPROVER = "approver"
+TENANT_ADMIN = "tenant_admin"
 DAY_ONE_ROLES = (OPERATOR, EDITOR, APPROVER)
 
 # Frozen mutation names.
@@ -158,10 +166,16 @@ SCHEDULER_ALLOWED: FrozenSet[str] = frozenset(
     }
 )
 
-# Person role allowlists. The operator runs everything above; editor
-# authors sites and configuration versions; approver activates.
+# Only a platform administrator provisions a tenant partition (identity
+# plan §6); every other person role fails closed here on that mutation.
+PLATFORM_ONLY_MUTATIONS: FrozenSet[str] = frozenset({"createTenant"})
+
+# Person role allowlists. The tenant admin and the operator run every
+# mutation but tenant creation; editor authors sites and configuration
+# versions; approver activates.
 ROLE_ALLOWED: Dict[str, FrozenSet[str]] = {
-    OPERATOR: ALL_MUTATIONS,
+    TENANT_ADMIN: ALL_MUTATIONS - PLATFORM_ONLY_MUTATIONS,
+    OPERATOR: ALL_MUTATIONS - PLATFORM_ONLY_MUTATIONS,
     EDITOR: frozenset(
         {
             "createSite",
@@ -309,6 +323,7 @@ def resolve_actor(info: Any) -> Dict[str, Any]:
         "on_behalf_of": on_behalf_of,
         "partition_key": derive_partition(context),
         "roles": [str(r) for r in (context.get("roles") or [])],
+        "is_platform_admin": context.get("is_admin") is True,
     }
 
 
@@ -345,6 +360,14 @@ def authorize(info: Any, mutation: str) -> Dict[str, Any]:
                 f"run {mutation}",
             )
         return actor
+
+    if actor["is_platform_admin"]:
+        return actor
+    if mutation in PLATFORM_ONLY_MUTATIONS:
+        raise EngineError(
+            FORBIDDEN,
+            f"{mutation} is a platform administrator operation",
+        )
 
     roles = actor["roles"]
     if not any(role in ROLE_ALLOWED for role in roles):
@@ -390,6 +413,8 @@ __all__ = [
     "SCHEDULER_ALLOWED",
     "ROLE_ALLOWED",
     "HUMAN_DECISION_MUTATIONS",
+    "PLATFORM_ONLY_MUTATIONS",
+    "TENANT_ADMIN",
     "is_service_principal",
     "principal_kind",
     "derive_partition",

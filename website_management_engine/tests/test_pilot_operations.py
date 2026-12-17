@@ -93,11 +93,16 @@ def _put_config(operator_info, site_uuid):
     )
 
 
+def platform_admin(person_info):
+    """The same person as a platform administrator, who alone creates tenants."""
+    return SimpleNamespace(context={**person_info.context, "is_admin": True})
+
+
 def seed_pilot(db_session, operator_info, agent_info, *, evidence=None):
     """One tenant + site + config + connection + session + handoff."""
     tenant = CreateTenant.mutate(
         None,
-        operator_info,
+        platform_admin(operator_info),
         tenant_name="Acme",
         hmac_secret_ref="WME_TEST_HMAC_KEY",
     )
@@ -156,7 +161,7 @@ def seed_pilot(db_session, operator_info, agent_info, *, evidence=None):
 def seed_site_without_pilot(operator_info):
     tenant = CreateTenant.mutate(
         None,
-        operator_info,
+        platform_admin(operator_info),
         tenant_name="Bare",
         hmac_secret_ref="WME_TEST_HMAC_KEY",
     )

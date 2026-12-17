@@ -56,7 +56,10 @@ def create_tenant(info=None):
 
     info = info or fake_info(principal_context())
     return CreateTenant.mutate(
-        None, info, tenant_name="Acme", hmac_secret_ref="WME_TEST_HMAC_KEY"
+        None,
+        fake_info({**info.context, "is_admin": True}),
+        tenant_name="Acme",
+        hmac_secret_ref="WME_TEST_HMAC_KEY",
     )
 
 

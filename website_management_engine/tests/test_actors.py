@@ -11,6 +11,7 @@ import pytest
 
 from website_management_engine.utils.actors import (
     ALL_MUTATIONS,
+    PLATFORM_ONLY_MUTATIONS,
     authorize,
     derive_partition,
     draft_actor_policy,
@@ -36,6 +37,8 @@ AGENT = {**PART, "user_id": "agent:r1", "roles": ["agent"]}
 SCHEDULER = {**PART, "user_id": "scheduler:s1", "roles": ["scheduler"]}
 VISITOR = {**PART, "user_id": "visitor:v1", "roles": []}
 FORGED = {**PART, "user_id": "op#1", "roles": ["approver"]}
+TENANT_ADMIN = {**PART, "user_id": "ta#1", "roles": ["tenant_admin"]}
+PLATFORM_ADMIN = {**OPERATOR, "is_admin": True}
 
 
 def test_agent_principal_denied_at_human_decision_surfaces():
@@ -99,8 +102,31 @@ def test_partition_derived_from_endpoint_and_part():
 
 
 def test_derived_partition_used_for_actor():
-    actor = authorize(info(OPERATOR), "createTenant")
+    actor = authorize(info(PLATFORM_ADMIN), "createTenant")
     assert actor["partition_key"] == "ep1#part1"
+
+
+def test_tenant_admin_runs_every_mutation_but_create_tenant():
+    for mutation in ALL_MUTATIONS - PLATFORM_ONLY_MUTATIONS:
+        assert authorize(info(TENANT_ADMIN), mutation)["principal"] == "ta#1"
+    for principal in (TENANT_ADMIN, OPERATOR):
+        with pytest.raises(EngineError) as exc:
+            authorize(info(principal), "createTenant")
+        assert exc.value.code == "FORBIDDEN"
+        assert exc.value.message == "createTenant is a platform administrator operation"
+    assert authorize(info(OPERATOR), "createSite")["principal"] == "op#1"
+
+
+def test_platform_admin_runs_every_mutation():
+    for mutation in ALL_MUTATIONS:
+        assert authorize(info(PLATFORM_ADMIN), mutation)["is_platform_admin"] is True
+    roleless_admin = {**PART, "user_id": "root#1", "roles": [], "is_admin": True}
+    assert authorize(info(roleless_admin), "createTenant")["principal"] == "root#1"
+    assert authorize(info(OPERATOR), "createSite")["is_platform_admin"] is False
+    string_flag = {**PLATFORM_ADMIN, "is_admin": "true"}
+    with pytest.raises(EngineError) as exc:
+        authorize(info(string_flag), "createTenant")
+    assert exc.value.code == "FORBIDDEN"
 
 
 def test_role_matrix_missing_roles_fail_closed():

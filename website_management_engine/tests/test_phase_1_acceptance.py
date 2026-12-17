@@ -277,6 +277,7 @@ def provision_tenant(run, partition, label):
     tenant = run(
         partition,
         CreateTenant,
+        context=gateway_context(partition, is_admin=True),
         tenant_name=f"acme-{label}",
         hmac_secret_ref="p1-secret-ref",
     )

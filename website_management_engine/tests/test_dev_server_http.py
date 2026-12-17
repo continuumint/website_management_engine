@@ -13,18 +13,29 @@ Covers the frozen wire contract (POST /graphql, {"query","variables"},
 - an agent principal at a human decision surface (FORBIDDEN);
 - a wrong expected_revision on activateAssistantConfig (STALE_SUBJECT);
 - a handoff UUID touched from another tenant partition
-  (TENANT_SCOPE_INVALID), and the original partition sees no change.
+  (TENANT_SCOPE_INVALID), and the original partition sees no change;
+- behind the identity module (WMS_IDENTITY_URL set): a real token from the
+  identity project's harness runs ping, the same token after logoutAll
+  gets 401, and X-Test-Principal alone is refused.
 
 Runs only when TEST_DATABASE_URL names a real PostgreSQL instance with
 the alembic chain applied. The harness connects through the dedicated
-non-superuser runtime role, so RLS is in force for every request.
+non-superuser runtime role, so RLS is in force for every request. The
+identity-backed tests also need WMI_DATABASE_URL (a ``postgresql://``
+URL, the form the identity module accepts) and WMI_REDIS_URL for the
+identity module's own database and Redis.
 """
 from __future__ import annotations
 
 import json
 import os
+import pathlib
+import socket
+import subprocess
+import sys
 import textwrap
 import threading
+import time
 import urllib.error
 import urllib.request
 from types import SimpleNamespace
@@ -148,6 +159,38 @@ LEAD_HANDOFF_QUERY = textwrap.dedent(
     }
     """
 )
+PING_QUERY = "query P { ping }"
+
+IDENTITY_PROJECT = pathlib.Path(__file__).resolve().parents[2].parent / "website_management_identity_engine"
+IDENTITY_LOGIN_MUT = (
+    "mutation Login($input: AuthLoginInput!) "
+    "{ login(input: $input) { authToken requiresMfa } }"
+)
+IDENTITY_LOGOUT_ALL_MUT = "mutation LogoutAll($key: ID!) { logoutAll(idempotencyKey: $key) }"
+IDENTITY_JWT_SECRET = "wme-identity-harness-test-secret"
+IDENTITY_ADMIN_PASSWORD = "Wme-Harness-Test-Pass-2026!"  # throwaway local fixture value
+IDENTITY_INSERT_ADMIN = textwrap.dedent(
+    """
+    INSERT INTO tenant_user (
+        id, username, display_name, password_hash, password_changed_at, email,
+        status, email_verified, created_by
+    ) VALUES (
+        CAST(:id AS UUID), :username, 'Engine harness admin', :password_hash,
+        now(), :email, 'ACTIVE', TRUE, CAST(:id AS UUID)
+    )
+    """
+)
+IDENTITY_ASSIGN_PLATFORM_ROLE = (
+    "INSERT INTO tenant_perm_user_role (user_id, role_id) "
+    "SELECT CAST(:user_id AS UUID), r.id FROM tenant_perm_role r "
+    "WHERE r.code = 'platform:super_admin' AND r.tenant_id IS NULL AND r.deleted_at IS NULL"
+)
+IDENTITY_DELETE_ADMIN = (
+    "DELETE FROM tenant_user_session WHERE user_id = CAST(:user_id AS UUID)",
+    "DELETE FROM tenant_user_login_attempt WHERE user_id = CAST(:user_id AS UUID) OR account = :email",
+    "DELETE FROM tenant_perm_user_role WHERE user_id = CAST(:user_id AS UUID)",
+    "DELETE FROM tenant_user WHERE id = CAST(:user_id AS UUID)",
+)
 
 
 def principal(endpoint_id: str, part_id: str, user_id: str, *roles: str):
@@ -159,7 +202,7 @@ def principal(endpoint_id: str, part_id: str, user_id: str, *roles: str):
     }
 
 
-def post(pool, query, variables=None, principal_json=None):
+def post(pool, query, variables=None, principal_json=None, headers=None):
     req = urllib.request.Request(
         f"http://127.0.0.1:{pool.port}/graphql",
         data=json.dumps({"query": query, "variables": variables or {}}).encode("utf-8"),
@@ -171,6 +214,7 @@ def post(pool, query, variables=None, principal_json=None):
                 if principal_json
                 else {}
             ),
+            **(headers or {}),
         },
     )
     try:
@@ -303,7 +347,7 @@ def test_happy_path_over_http(pool, partition):
         pool,
         CREATE_TENANT_MUT,
         {"tenant_name": "Harness Tenant", "hmac_secret_ref": HMAC_REF},
-        operator,
+        {**operator, "is_admin": True},
     )
     tenant = tenant_body["data"]["createTenant"]
     assert error_code(tenant_body, "createTenant") is None
@@ -394,7 +438,7 @@ def test_wrong_expected_revision_is_stale_subject(pool, partition):
         pool,
         CREATE_TENANT_MUT,
         {"tenant_name": "Stale Tenant", "hmac_secret_ref": HMAC_REF},
-        operator,
+        {**operator, "is_admin": True},
     )
     assert error_code(tenant_body, "createTenant") is None
     _, site_body = post(
@@ -419,6 +463,176 @@ def test_wrong_expected_revision_is_stale_subject(pool, partition):
         operator,
     )
     assert error_code(body, "activateAssistantConfig") == "STALE_SUBJECT"
+
+
+def identity_post(url, query, variables=None, headers=None):
+    """One request to the identity harness; returns (status, json)."""
+    req = urllib.request.Request(
+        url,
+        data=json.dumps({"query": query, "variables": variables or {}}).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json", **(headers or {})},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.status, json.loads(resp.read())
+    except urllib.error.HTTPError as err:
+        return err.code, json.loads(err.read())
+
+
+def identity_login(harness):
+    """A real access token for the harness's platform admin."""
+    status, body = identity_post(
+        f"{harness.url}/graphql",
+        IDENTITY_LOGIN_MUT,
+        {"input": {"email": harness.email, "password": IDENTITY_ADMIN_PASSWORD}},
+    )
+    assert status == 200 and "errors" not in body, body
+    return body["data"]["login"]["authToken"]
+
+
+def identity_headers(token, part_id):
+    return {"Authorization": f"Bearer {token}", "Part-Id": part_id}
+
+
+@pytest.fixture(scope="module")
+def identity_harness(tmp_path_factory):
+    """The identity project's dev harness as its own process on a free
+    loopback port, with a platform admin to sign in as (the rows the
+    bootstrap script writes for a fresh database)."""
+    missing = [
+        name for name in ("WMI_DATABASE_URL", "WMI_REDIS_URL") if not os.environ.get(name)
+    ]
+    if missing:
+        pytest.skip(
+            "; ".join(missing) + " unset; the identity-backed harness tests "
+            "need the identity module's database and Redis, so they skip"
+        )
+    if not IDENTITY_PROJECT.is_dir():
+        pytest.fail(f"the identity project is not next to the engine: {IDENTITY_PROJECT}")
+
+    email = f"wme-harness-{uuid4().hex[:8]}@example.test"
+    admin_id = uuid4()
+    sys.path.insert(0, str(IDENTITY_PROJECT))
+    try:
+        from website_management_identity_engine.utils.security import hash_password
+
+        password_hash = hash_password(IDENTITY_ADMIN_PASSWORD)
+    finally:
+        sys.path.remove(str(IDENTITY_PROJECT))
+    admin_engine = create_engine(os.environ["WMI_DATABASE_URL"], pool_pre_ping=True)
+    with admin_engine.begin() as conn:
+        conn.execute(
+            text(IDENTITY_INSERT_ADMIN),
+            {
+                "id": str(admin_id),
+                "username": email.partition("@")[0],
+                "password_hash": password_hash,
+                "email": email,
+            },
+        )
+        conn.execute(text(IDENTITY_ASSIGN_PLATFORM_ROLE), {"user_id": str(admin_id)})
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    url = f"http://127.0.0.1:{port}"
+    log_path = tmp_path_factory.mktemp("identity") / "dev_server.log"
+    log = open(log_path, "wb")
+    process = subprocess.Popen(
+        [sys.executable, "-m", "website_management_identity_engine.dev_server", "--port", str(port)],
+        cwd=IDENTITY_PROJECT,
+        env={
+            **os.environ,
+            "WMI_JWT_SECRET": IDENTITY_JWT_SECRET,
+            "WMI_INITIALIZE_TABLES": "1",
+        },
+        stdout=log,
+        stderr=subprocess.STDOUT,
+    )
+    try:
+        deadline = time.monotonic() + 30
+        while True:
+            if process.poll() is not None:
+                pytest.fail(f"the identity harness exited at start:\n{log_path.read_text(errors='replace')}")
+            try:
+                with urllib.request.urlopen(f"{url}/health", timeout=2) as response:
+                    if response.status == 200:
+                        break
+            except OSError:
+                pass
+            if time.monotonic() > deadline:
+                pytest.fail(f"the identity harness did not answer /health:\n{log_path.read_text(errors='replace')}")
+            time.sleep(0.2)
+        yield SimpleNamespace(
+            url=url,
+            email=email,
+            part_id=str(uuid4()),
+            admin_id=admin_id,
+            admin_engine=admin_engine,
+        )
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=10)
+        log.close()
+        with admin_engine.begin() as conn:
+            for statement in IDENTITY_DELETE_ADMIN:
+                conn.execute(text(statement), {"user_id": str(admin_id), "email": email})
+        admin_engine.dispose()
+
+
+@pytest.fixture()
+def identity_engine(pool, identity_harness, monkeypatch):
+    """The engine harness with its principals verified by the identity harness."""
+    monkeypatch.setenv("WMS_IDENTITY_URL", identity_harness.url)
+    return pool
+
+
+def test_identity_token_runs_ping(identity_engine, identity_harness):
+    token = identity_login(identity_harness)
+    status, body = post(
+        identity_engine,
+        PING_QUERY,
+        headers=identity_headers(token, identity_harness.part_id),
+    )
+    assert status == 200
+    assert body == {"data": {"ping": "pong"}}
+
+
+def test_revoked_identity_token_gets_401(identity_engine, identity_harness):
+    token = identity_login(identity_harness)
+    headers = identity_headers(token, identity_harness.part_id)
+    status, body = identity_post(
+        f"{identity_harness.url}/graphql",
+        IDENTITY_LOGOUT_ALL_MUT,
+        {"key": uuid4().hex},
+        headers,
+    )
+    assert status == 200 and body["data"]["logoutAll"] is True
+    status, body = post(identity_engine, PING_QUERY, headers=headers)
+    assert status == 401
+    assert "errors" in body
+
+
+def test_test_principal_is_refused_behind_the_identity_module(
+    identity_engine, identity_harness, partition
+):
+    endpoint_id, part_id = partition
+    operator = principal(endpoint_id, part_id, "op#harness", "operator")
+    status, body = post(identity_engine, PING_QUERY, principal_json=operator)
+    assert status == 401
+    assert "errors" in body
+    status, _ = post(
+        identity_engine,
+        PING_QUERY,
+        principal_json={**operator, "is_admin": True},
+        headers={"Authorization": "Bearer not-a-token"},
+    )
+    assert status == 401
 
 
 def test_malformed_request_returns_errors_payload(pool):

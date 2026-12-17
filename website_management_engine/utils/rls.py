@@ -111,6 +111,15 @@ POLICY_NAME = "tenant_isolation"
 _PARTITION_KEY_INFO = "wme_rls_partition_key"
 
 
+def _set_tenant_setting(partition_key: str) -> Any:
+    # SET takes no bound parameter, and SQLAlchemy 2.1 with the psycopg 3
+    # driver binds every parameter server-side, so the value goes through
+    # set_config instead. The third argument keeps the setting transaction-local.
+    return text("SELECT set_config('app.tenant_id', :tenant, true)").bindparams(
+        tenant=partition_key
+    )
+
+
 def _on_transaction_begin(
     session: Any, transaction: Any, connection: Any
 ) -> None:
@@ -118,21 +127,19 @@ def _on_transaction_begin(
 
     Registered once on the base ``Session`` class, so every scoped or
     standalone session carries it. A registered partition triggers
-    ``SET LOCAL app.tenant_id`` on the transaction that just opened:
-    the mid-flow ``commit`` calls inside the frozen mutations start a
-    fresh transaction per remaining statement, and this hook keeps
-    those statements inside the same RLS scope without re-registering
-    anything (S1-1 correction, architecture §5). No partition
-    registered (unauthenticated work or a fresh session) fails closed,
+    the transaction-local tenant setting on the transaction that just
+    opened: the mid-flow ``commit`` calls inside the frozen mutations
+    start a fresh transaction per remaining statement, and this hook
+    keeps those statements inside the same RLS scope without
+    re-registering anything (S1-1 correction, architecture §5). No
+    partition registered (unauthenticated work or a fresh session)
+    fails closed,
     and non-PostgreSQL dialects (test-only SQLite) are skipped.
     """
     partition_key = session.info.get(_PARTITION_KEY_INFO)
     if not partition_key or connection.dialect.name != "postgresql":
         return
-    connection.execute(
-        text("SET LOCAL app.tenant_id = :tenant"),
-        {"tenant": partition_key},
-    )
+    connection.execute(_set_tenant_setting(partition_key))
 
 
 event.listen(Session, "after_begin", _on_transaction_begin)
@@ -140,10 +147,11 @@ event.listen(Session, "after_begin", _on_transaction_begin)
 def set_rls_context(session: Any, partition_key: str) -> None:
     """Set the RLS tenant context for the current transaction (fail closed).
 
-    Uses ``SET LOCAL``: the context dies with the transaction, so a
-    pooled connection reused for tenant B cannot inherit tenant A's
-    scope. The partition is also registered on ``session.info``, so
-    the ``after_begin`` listener re-asserts it at every later
+    The setting is transaction-local, so the context dies with the
+    transaction: a pooled connection reused for tenant B cannot inherit
+    tenant A's scope. The partition is also registered on
+    ``session.info``, so the ``after_begin`` listener re-asserts it at
+    every later
     transaction boundary (mid-flow commits included). Only meaningful
     on PostgreSQL; other backends (test-only SQLite) skip the
     statement because no policy exists there.
@@ -159,10 +167,7 @@ def set_rls_context(session: Any, partition_key: str) -> None:
             bind.dialect.name,
         )
         return
-    session.execute(
-        text("SET LOCAL app.tenant_id = :tenant"),
-        {"tenant": partition_key},
-    )
+    session.execute(_set_tenant_setting(partition_key))
 
 
 def all_rls_tables() -> tuple:
