@@ -1398,6 +1398,103 @@ def test_e05_full_content_decision_flow_under_rls(mutation_env, cert_env, seeded
     assert source_hash is None  # manual snapshot carries no git hash
 
 
+def test_e05_concurrent_decisions_record_exactly_one_decision(
+    cert_env, mutation_env, seeded, monkeypatch
+):
+    """Two decisions reach one pending request: session A reads it as
+    pending and pauses before writing, session B records a decision and
+    commits, then session A finishes. Exactly one decision row may
+    exist afterwards and the request must point at it; A's attempt is
+    refused with a structured CONFLICT. The interleave is
+    deterministic: A's read of the request row is where B's whole
+    decision runs, under B's own session."""
+    from website_management_engine.models.repositories.decision_request_repo import (
+        DecisionRequestPGRepository,
+    )
+    from website_management_engine.utils.errors import CONFLICT, EngineError
+    from website_management_engine.utils.rls import set_rls_context
+
+    partition = seeded["A"]["partition"]
+    actor = {"principal": OWNER_PRINCIPAL, "kind": "person"}
+    subject_hash = "d" * 64
+    seed_session = cert_env.new_session()
+    set_rls_context(seed_session, partition)
+    request, _ = get_repo("decision_request").submit_request(
+        seed_session,
+        partition_key=partition,
+        site_uuid=seeded["A"]["site_uuid"],
+        subject_type="content_version",
+        subject_uuid=uuid4().hex,
+        subject_hash=subject_hash,
+        request_type="content_review",
+        actor=actor,
+    )
+    request_uuid = request.request_uuid
+    seed_session.commit()
+    seed_session.close()
+
+    session_a = mutation_env.session
+    session_b = cert_env.new_session()
+    set_rls_context(session_a, partition)
+    set_rls_context(session_b, partition)
+    repo = get_repo("decision_request")
+    decision_args = dict(
+        partition_key=partition,
+        request_uuid=request_uuid,
+        action="approve",
+        destination="workbench",
+        subject_hash=subject_hash,
+        actor=actor,
+        expected_revision=0,
+    )
+    read_row = DecisionRequestPGRepository.require
+    interleaved = {"done": False}
+
+    def read_as_pending_then_let_b_decide(self, key, uuid_arg):
+        row = read_row(self, key, uuid_arg)
+        if not interleaved["done"]:
+            interleaved["done"] = True
+            monkeypatch.setattr(Config, "db_session", session_b, raising=False)
+            try:
+                repo.record_decision(session_b, **decision_args)
+            finally:
+                monkeypatch.setattr(Config, "db_session", session_a, raising=False)
+        return row
+
+    monkeypatch.setattr(
+        DecisionRequestPGRepository, "require", read_as_pending_then_let_b_decide
+    )
+    second = None
+    try:
+        repo.record_decision(session_a, **decision_args)
+    except Exception as exc:
+        second = exc
+    finally:
+        session_a.rollback()
+        session_b.close()
+
+    with cert_env.owner_engine.connect() as conn:
+        decisions = _rows(
+            conn,
+            "SELECT decision_uuid, action FROM wme_approval_decisions "
+            "WHERE partition_key = :p AND request_uuid = :r ORDER BY created_at",
+            {"p": partition, "r": request_uuid},
+        )
+        request_row = _rows(
+            conn,
+            "SELECT status, revision, resolved_decision_uuid "
+            "FROM wme_decision_requests WHERE partition_key = :p "
+            "AND request_uuid = :r",
+            {"p": partition, "r": request_uuid},
+        )
+    assert isinstance(second, EngineError) and second.code == CONFLICT, (
+        f"the in-flight second decision surfaced {second!r}; "
+        f"decision rows: {decisions}; request row: {request_row}"
+    )
+    assert len(decisions) == 1, decisions
+    assert request_row == [("decided", 1, decisions[0][0])], request_row
+
+
 def test_e05_shadow_import_repeatable_under_rls(mutation_env, cert_env, seeded):
     """Re-importing the same pinned commit is a replay: one batch, one
     collection, one document, one version; provenance carries the

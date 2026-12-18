@@ -13,6 +13,8 @@ import datetime
 from typing import Optional
 from uuid import uuid4
 
+from sqlalchemy import update
+
 from ..postgresql.approval_decision import ApprovalDecisionModel
 from ..postgresql.decision_request import DecisionRequestModel
 from ...types.decision_request import (
@@ -139,7 +141,12 @@ class DecisionRequestPGRepository(PGEntityRepository):
 
         The acting principal arrives from the gateway-derived actor
         (never an argument). Subject-hash and CAS mismatches raise
-        STALE_SUBJECT; an already-decided request conflicts."""
+        STALE_SUBJECT; an already-decided request conflicts. The
+        pending-to-decided flip is one conditional UPDATE on the request
+        row, pinned to the revision read here, so two decisions that
+        arrive together cannot both be written: the one that matches no
+        row re-reads the request and raises CONFLICT (another decision
+        was recorded) or STALE_SUBJECT (the revision moved)."""
         request = self.require(partition_key, request_uuid)
         if request.status != "pending":
             raise EngineError(
@@ -169,9 +176,44 @@ class DecisionRequestPGRepository(PGEntityRepository):
 
         now = datetime.datetime.now(datetime.timezone.utc)
         principal = actor["principal"]
+        read_revision = int(request.revision or 0)
+        decision_uuid = uuid4().hex
+        flipped = session.execute(
+            update(DecisionRequestModel)
+            .where(
+                DecisionRequestModel.partition_key == partition_key,
+                DecisionRequestModel.request_uuid == request_uuid,
+                DecisionRequestModel.status == "pending",
+                DecisionRequestModel.revision == read_revision,
+            )
+            .values(
+                status="decided",
+                resolved_decision_uuid=decision_uuid,
+                revision=read_revision + 1,
+                updated_by=principal,
+                updated_at=now,
+            )
+        )
+        if flipped.rowcount != 1:
+            session.expire(request)
+            current = self.require(partition_key, request_uuid)
+            if current.status != "pending":
+                raise EngineError(
+                    CONFLICT,
+                    f"decision request {request_uuid!r} was decided while "
+                    f"this decision was in flight (status {current.status})",
+                    {"status": current.status},
+                )
+            raise EngineError(
+                STALE_SUBJECT,
+                f"decision request {request_uuid!r} changed since it was "
+                f"read (expected revision {read_revision}, found "
+                f"{current.revision})",
+                {"request_uuid": request_uuid},
+            )
         decision = ApprovalDecisionModel(
             partition_key=partition_key,
-            decision_uuid=uuid4().hex,
+            decision_uuid=decision_uuid,
             site_uuid=request.site_uuid,
             request_uuid=request_uuid,
             subject_type=request.subject_type,
@@ -236,11 +278,6 @@ class DecisionRequestPGRepository(PGEntityRepository):
             },
             actor=actor,
         )
-        request.status = "decided"
-        request.resolved_decision_uuid = decision.decision_uuid
-        request.revision = int(request.revision or 0) + 1
-        request.updated_by = principal
-        request.updated_at = now
         session.commit()
         return request, decision, True
 
