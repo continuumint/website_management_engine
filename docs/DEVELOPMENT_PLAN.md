@@ -1,8 +1,9 @@
 # Website Management Engine — Development Plan
 
-**Status:** Implementation phases 0–8 code-complete, PostgreSQL-certified; external integrations pending. Delivered-state annotations appended to §8 below; operational procedures in [OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md).  
-> Original planning status (v1.0): "Planning only; no implementation or certification implied."
-**Version:** 1.0 · **Date:** December 10, 2026  
+**Status:** E-00–E-09 have records or API contracts. Local PostgreSQL results do not establish pilot readiness, deployment integrity or provider execution. Prioritize E-03 receipt recovery with Marketing. See the [delivery plan](../../DEVELOPMENT_PLAN.md) and [operations runbook](OPERATIONS_RUNBOOK.md).
+
+**Version:** 1.1 · **Date:** December 23, 2026
+
 **Project:** `C:\Users\bibo7\gitrepo\continuumint\website_management_engine`
 
 ## 1. Purpose and planning basis
@@ -235,7 +236,7 @@ Commit domain changes, audit and local outbox atomically. Use unique dedupe cons
 
 ## 8. Delivery backlog and dependencies
 
-All items below are **not started**. System phase numbers match the architecture plan.
+System phases follow architecture v5. The table defines acceptance targets; §8.1 distinguishes them from the implementation.
 
 | Work package | System phase | Deliverables | Done when |
 |---|---|---|---|
@@ -252,9 +253,126 @@ All items below are **not started**. System phase numbers match the architecture
 
 Ad readiness must be provider/account-specific. Prior review identified provider-only credential caching (C28), incomplete live OpenAI Ads certification and no Google Ads adapter. Treat these as Marketing Engine gates to reverify, not changes delivered in this repository.
 
-### 8.1 Delivered-state annotations (appended 2026-12-11)
+### 8.1 Operations enumeration
 
-State as implemented on `master`; the original table above is unchanged. "Code-complete" = the package's model, mutation/query, and test surface exists and passes; it is not a claim that live external integrations exist.
+The GraphQL schema surface is frozen in `website_management_engine/schema_snapshot.graphql`. `website_management_engine/tests/test_schema_snapshot.py` is the byte-deterministic drift guard and the structured-error contract test (`FORBIDDEN`, `STALE_SUBJECT`, `CONFLICT`, `PENDING_RECONCILIATION`); it fails the build when the SDL diverges from `WebsiteManagementEngine.build_graphql_schema()`. Regenerate with `python scripts/export_graphql_schema.py`. The 31 root `Query` fields and 35 root `Mutation` fields are enumerated below by domain with their declared argument lists.
+
+**Sites/Assistant**
+
+| Operation | Kind | Arguments |
+|---|---|---|
+| `ping` | query | – |
+| `siteReadiness` | query | `siteId: ID!` |
+| `site` | query | `siteUuid: String` |
+| `siteList` | query | `pageNumber: Int`, `limit: Int`, `origin: String`, `authorityMode: String` |
+| `assistantConfigVersionsBySite` | query | `siteUuid: String`, `status: String`, `pageNumber: Int`, `limit: Int` |
+| `createSite` | mutation | `allowedLocales: [String]`, `authorityMode: String`, `origin: String!`, `sourceLocale: String` |
+| `putAssistantConfigVersion` | mutation | `allowedLeadFields: [String]`, `allowedTools: [String]`, `consentPolicyVersion: String!`, `disclosure: GenericScalar`, `knowledgeScope: GenericScalar`, `modelName: String!`, `modelProvider: String!`, `modelTermsVersion: String!`, `sessionExpiryPolicy: GenericScalar`, `siteUuid: String!` |
+| `activateAssistantConfig` | mutation | `configVersionUuid: String!`, `expectedRevision: Int`, `siteUuid: String!` |
+
+**Sessions/Handoffs**
+
+| Operation | Kind | Arguments |
+|---|---|---|
+| `marketingConnectionsBySite` | query | `siteUuid: String`, `status: String`, `pageNumber: Int`, `limit: Int` |
+| `leadHandoff` | query | `handoffUuid: String` |
+| `leadHandoffList` | query | `recoveryState: String`, `sessionUuid: String`, `siteUuid: String`, `pageNumber: Int`, `limit: Int` |
+| `stateTransitionsBySubject` | query | `entityType: String`, `entityUuid: String`, `pageNumber: Int`, `limit: Int` |
+| `createAssistantSession` | mutation | `siteUuid: String!`, `token: String!` |
+| `expireAssistantSession` | mutation | `expectedRevision: Int`, `sessionUuid: String!` |
+| `prepareLeadHandoff` | mutation | `confirmedPayload: GenericScalar!`, `consentPolicyVersion: String!`, `submissionKey: String`, `token: String!` |
+| `recordLeadHandoffOutcome` | mutation | `expectedRevision: Int`, `handoffUuid: String!`, `outcome: String!`, `remoteReceiptReference: String` |
+| `reconcileLeadHandoff` | mutation | `expectedRevision: Int`, `handoffUuid: String!`, `receiptFound: Boolean`, `remoteReceiptReference: String` |
+
+**Content**
+
+| Operation | Kind | Arguments |
+|---|---|---|
+| `contentDocument` | query | `documentUuid: ID!` |
+| `contentDocumentList` | query | `siteUuid: String`, `documentType: String`, `pageNumber: Int`, `limit: Int` |
+| `contentDocumentVersionsByDocument` | query | `documentUuid: ID!`, `pageNumber: Int`, `limit: Int` |
+| `putContentDraft` | mutation | `collectionUuid: String`, `content: JSONString!`, `documentType: String`, `documentUuid: String`, `expectedRevision: Int`, `locale: String`, `siteUuid: String`, `slug: String`, `title: String` |
+| `createContentVersion` | mutation | `content: JSONString`, `documentUuid: String!`, `locale: String`, `sourceHash: String`, `sourceRef: String`, `sourceType: String` |
+| `importShadowContent` | mutation | `documents: [JSONString]!`, `pinnedCommit: String!`, `siteUuid: String!`, `sourceHash: String!`, `sourceRef: String`, `sourceType: String` |
+
+**Decisions**
+
+| Operation | Kind | Arguments |
+|---|---|---|
+| `decisionRequestList` | query | `status: String`, `pageNumber: Int`, `limit: Int` |
+| `requestContentReview` | mutation | `requestType: String`, `subjectType: String`, `subjectUuid: String!` |
+| `recordContentDecision` | mutation | `action: String!`, `approvedBy: String`, `destination: String`, `expectedRevision: Int`, `requestUuid: String!`, `subjectHash: String!` |
+
+**Releases**
+
+| Operation | Kind | Arguments |
+|---|---|---|
+| `releaseManifest` | query | `manifestUuid: ID!` |
+| `releaseManifestList` | query | `status: String`, `pageNumber: Int`, `limit: Int` |
+| `releaseItemsByManifest` | query | `manifestUuid: ID!`, `pageNumber: Int`, `limit: Int` |
+| `deployRunsByManifest` | query | `manifestUuid: ID!`, `pageNumber: Int`, `limit: Int` |
+| `freezeReleaseManifest` | mutation | `items: [String]!`, `siteUuid: String!`, `targetUuid: String!`, `title: String!` |
+| `beginDeployRun` | mutation | `expectedManifestHash: String!`, `manifestUuid: ID!` |
+| `renewDeployLease` | mutation | `deployRunUuid: ID!`, `fenceToken: String!` |
+| `completeDeployRun` | mutation | `deployRunUuid: ID!`, `evidence: JSONString`, `fenceToken: String!`, `outcome: String!` |
+| `appendProviderDeployment` | mutation | `deployRunUuid: ID!`, `fenceToken: String!`, `observation: JSONString!`, `signature: String!` |
+
+**Analytics/GEO**
+
+| Operation | Kind | Arguments |
+|---|---|---|
+| `translationPolicyForSite` | query | `siteUuid: String!` |
+| `artifactList` | query | `siteUuid: String`, `kind: String`, `pageNumber: Int`, `limit: Int` |
+| `analyticsConnectionList` | query | `siteUuid: String`, `pageNumber: Int`, `limit: Int` |
+| `metricsSnapshotList` | query | `siteUuid: String`, `source: String`, `pageNumber: Int`, `limit: Int` |
+| `geoObservationList` | query | `siteUuid: String`, `status: String`, `pageNumber: Int`, `limit: Int` |
+| `contentInsightList` | query | `siteUuid: String`, `pageNumber: Int`, `limit: Int` |
+| `enhancementProposalList` | query | `siteUuid: String`, `status: String`, `pageNumber: Int`, `limit: Int` |
+| `insightEvidenceForInsight` | query | `insightUuid: ID!`, `pageNumber: Int`, `limit: Int` |
+| `putTranslationPolicyVersion` | mutation | `expectedRevision: Int`, `optionalLocales: [String]!`, `requiredLocales: [String]!`, `siteUuid: String!`, `staleAfterHours: Int` |
+| `putArtifact` | mutation | `content: String!`, `generatedFromContentVersionUuids: [String]!`, `generatedFromPolicyUuid: String`, `kind: String!`, `locale: String`, `siteUuid: String!` |
+| `createAnalyticsConnection` | mutation | `credentialRef: String!`, `duplicateWindowHours: Int`, `mappingNotes: JSONString`, `propertyRef: String!`, `siteUuid: String!`, `source: String!` |
+| `recordMetricsSnapshot` | mutation | `analyticsConnectionUuid: String!`, `complete: Boolean!`, `data: JSONString!`, `missingSources: [String]!`, `siteUuid: String!`, `source: String!`, `timezone: String!`, `windowEnd: DateTime`, `windowStart: DateTime` |
+| `recordGeoObservation` | mutation | `citationRefs: [String]!`, `evidenceNotes: JSONString`, `locale: String`, `observedAt: DateTime`, `queryCohort: String!`, `siteUuid: String!`, `status: String!`, `surface: String` |
+| `createContentInsight` | mutation | `baselineContentVersionUuid: String`, `baselineWindowEnd: DateTime`, `baselineWindowStart: DateTime`, `comparisonWindowEnd: DateTime`, `comparisonWindowStart: DateTime`, `confounderNotes: JSONString`, `geoObservationUuids: [String]!`, `hypothesis: String!`, `metricsSnapshotUuids: [String]!`, `siteUuid: String!` |
+| `createEnhancementProposal` | mutation | `baselineContentVersionUuid: String!`, `insightUuid: String!`, `limitations: JSONString`, `proposedText: String!`, `siteUuid: String!`, `targetContentVersionUuid: String` |
+| `acceptEnhancementProposal` | mutation | `approvedBy: String`, `expectedRevision: Int`, `proposalUuid: ID!` |
+
+**Social**
+
+| Operation | Kind | Arguments |
+|---|---|---|
+| `socialPostDraftsBySite` | query | `siteUuid: String`, `pageNumber: Int`, `limit: Int` |
+| `socialPostVersionsByDraft` | query | `draftUuid: ID!`, `pageNumber: Int`, `limit: Int` |
+| `socialPublicationsByVersion` | query | `versionUuid: ID!`, `pageNumber: Int`, `limit: Int` |
+| `socialAccountsBySite` | query | `siteUuid: String`, `pageNumber: Int`, `limit: Int` |
+| `linkSocialAccount` | mutation | `accountHandle: String!`, `credentialRef: String!`, `duplicateWindowHours: Int`, `mappingNotes: JSONString`, `platform: String!`, `siteUuid: String!` |
+| `createSocialPostDraft` | mutation | `body: String!`, `linkMetadata: JSONString`, `mediaRefs: [String]!`, `platform: String!`, `siteUuid: String!` |
+| `freezeSocialPostVersion` | mutation | `draftUuid: ID!`, `expectedDraftRevision: Int` |
+| `beginSocialPublication` | mutation | `destination: String!`, `expectedPostHash: String!`, `versionUuid: ID!` |
+| `recordSocialPublicationObservation` | mutation | `fenceToken: String!`, `observation: JSONString!`, `providerRefs: [String]!`, `publicationUuid: ID!`, `result: String!`, `signature: String` |
+| `reconcileSocialPublication` | mutation | `evidence: JSONString`, `fenceToken: String!`, `finding: String!`, `providerRefs: [String]!`, `publicationUuid: ID!` |
+
+**Provisioning**
+
+| Operation | Kind | Arguments |
+|---|---|---|
+| `githubRepositoryList` | query | `siteUuid: String`, `pageNumber: Int`, `limit: Int` |
+| `domainAssignmentList` | query | `siteUuid: String`, `pageNumber: Int`, `limit: Int` |
+| `linkGithubRepository` | mutation | `duplicateWindowHours: Int`, `mappingNotes: JSONString`, `repoName: String!`, `repoOwner: String!`, `siteUuid: String!` |
+| `assignDomain` | mutation | `domain: String!`, `duplicateWindowHours: Int`, `mappingNotes: JSONString`, `provider: String!`, `siteUuid: String!` |
+
+**Tenant Admin**
+
+| Operation | Kind | Arguments |
+|---|---|---|
+| `createTenant` | mutation | `hmacSecretRef: String!`, `status: String`, `tenantName: String!` |
+
+### 8.2 Implementation and remaining checks
+
+The Engine schema is v0.8 (`e0736e5`). Workbench mirrors the schema; the Agent fixture adds a provenance header. Recheck both consumers after any contract change. In this table “code-complete” refers only to the named implementation, not to phase acceptance.
+
+**Next pilot check:** after [Marketing certification](MARKETING_CERTIFICATION.md), interrupt delivery between the remote commit and local acknowledgement. Restart the worker, look up the original key and verify one receipt, no contact data in the Engine and no CRM activity. Repeat after restore. Keep jobs paused until tenant retention and recovery procedures are approved.
 
 | Work package | Delivered state | Evidence pointer |
 |---|---|---|
@@ -264,12 +382,12 @@ State as implemented on `master`; the original table above is unchanged. "Code-c
 | E-03 Pilot operations | Code-complete at the fixture level: readiness projection, three jobs seeded paused, reconciliation logic. NOT delivered: the live Marketing local-only intake and certified receipt lookup — the E-03 exit gate (§6 register) stays open; live restart/restore with Marketing-local evidence is not rehearsed. | `queries/site_readiness.py` (`siteReadiness`), `rules/{session_expiry,handoff_retention,receipt_reconciliation}.py`; commit 6767bf2 |
 | E-04 Ad boundary | Code-complete as scoped connection/readiness references only; the engine carries no campaign, spend, or decision domain. | `models/postgresql/marketing_connection.py`, `queries/marketing_connection.py` |
 | E-05 Content governance | Code-complete. Draft/version/import with lineage; human decisions bound to the exact subject and hash. | `mutations/{put_content_draft,create_content_version,import_shadow_content,request_content_review,record_content_decision}.py`; commit a2cc536 |
-| E-06 Release integrity | Code-complete. Hash-bound immutable manifests; one fenced deploy claim per run; HMAC-verified, replay-protected, append-only provider observations; wrong-hash and stale-fence denials. | `mutations/release.py` (`freezeReleaseManifest`, `beginDeployRun`, `renewDeployLease`, `completeDeployRun`, `appendProviderDeployment`), `models/repositories/deploy_run_repo.py` (`check_fence`); commit df26a58 |
-| E-07 Locales/measurement | Code-complete. Translation policy versions, artifacts, analytics connections, metrics snapshots; missing/stale sources stay explicit (E-ANA-01). | `mutations/locales_seo.py`, `mutations/measurement.py`; commit 1ba0d75 |
-| E-08 Improvement/operations | Code-complete. GEO evidence, insights with explicit evidence joins, draft-only enhancement proposals, GitHubRepository/DomainAssignment provisioning. | `mutations/improvement.py` (`recordGEOObservation`, `createContentInsight`, `createEnhancementProposal`, `linkGithubRepository`, `assignDomain`); commit e71d4df |
+| E-06 Release integrity | Immutable manifests, fenced runs and signed observations exist. At freeze, resolve each content reference and reject missing, cross-site, stale, wrong-hash or unapproved versions. Bind code, dependencies, build configuration, workflow, locale policy, assets, redirects, navigation and artifacts. Require valid checks and renewed approval for changed inputs before deployment. | `mutations/release.py`, `models/repositories/release_manifest_repo.py`, `models/repositories/deploy_run_repo.py` |
+| E-07 Locales/measurement | Policy versions, artifacts, connections and snapshots exist. Reject missing or stale required translations at release; prove source lineage, optional omissions and reference parity. Snapshot storage does not collect provider data. | `mutations/locales_seo.py`, `mutations/measurement.py`; commit 1ba0d75 |
+| E-08 Improvement/operations | GEO evidence, insights, draft proposals and repository/domain mappings exist. Verify actual provisioning, recovery and offboarding independently. | `mutations/improvement.py`; commit e71d4df |
 | E-09 Social | Code-complete at the contract layer. Exact post-hash/destination authorization, one fenced publication claim per (version, destination), fenced verdict recording and reconciliation. NOT delivered: live LinkedIn/X/Bluesky provider execution — real posting is a live-owner action, not yet exercised. | `mutations/social.py` (`linkSocialAccount`, `createSocialPostDraft`, `freezeSocialPostVersion`, `beginSocialPublication`, `recordSocialPublicationObservation`, `reconcileSocialPublication`), `models/repositories/social_publication_repo.py`; commit b88d40d |
 
-Certified test evidence (2026-12-12, local `wme-pg` postgres:16 container; host port since moved 5432 → 5433 on a named volume, data persisted): `TEST_DATABASE_URL="postgresql+psycopg2://wme:wme-local@127.0.0.1:5433/wme" python -m pytest website_management_engine/website_management_engine/tests -q` → `179 passed, 15 warnings in 11.57s`. Live RLS audit on that container: 42 of 42 tenant tables have RLS enabled AND forced. Still-pending external gates are unchanged: live Marketing intake, live social providers, live gateway session for the workbench, A2A runtime, and a real model provider (recorded in `AssistantConfigVersion`, not exercised).
+Historical evidence (December 12, 2026): the local PostgreSQL 16 suite recorded 179 passes and 15 warnings; all 42 tenant tables had RLS enabled and forced. Repeat the tests on a disposable migrated database and check the actual gateway runtime role before accepting a deployment. The local result does not certify that role.
 
 ## 9. Validation and release evidence
 
@@ -287,9 +405,25 @@ Certified test evidence (2026-12-12, local `wme-pg` postgres:16 container; host 
 
 Keep unit, PostgreSQL integration and cross-service evidence separate. SQLite or mock tests cannot certify RLS, concurrent production writes or provider behavior. Record command, environment, reference versions, sanitized evidence, result and remaining limits for each gate.
 
-## 10. Operations and handoff
+## 10. Evidence index
 
-Define retention by record class: short-lived sessions/transcripts, longer consent/receipt and approval evidence, immutable deployment observations. Approve durations with the tenant before enabling collection. Deletion must retain permitted minimal audit while removing personal data from the owning service.
+Absolute paths to the test files that prove each §9 scenario row. Paths are rooted at `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\`.
+
+| Scenario | Test file |
+|---|---|
+| E-TEN-01 | `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_postgres_certification.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_phase_1_acceptance.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_improvement_operations_pg.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_locales_measurement_pg.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_social_pg.py` |
+| E-AUTH-01 | `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_postgres_certification.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_phase_1_acceptance.py` |
+| E-LEAD-01 | `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_postgres_certification.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_phase_1_acceptance.py` |
+| E-LEAD-02 | `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_phase_1_acceptance.py` |
+| E-PII-01 | `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_postgres_certification.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_phase_1_acceptance.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_schema_snapshot.py` |
+| E-REL-01 | `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_postgres_certification.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_release_integrity.py` |
+| E-OPS-01 | `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_postgres_certification.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_release_integrity.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_social_pg.py` |
+| E-ANA-01 | `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_locales_measurement.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_improvement_operations.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_locales_measurement_pg.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_improvement_operations_pg.py` |
+| E-SOC-01 | `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_social.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_social_pg.py` |
+
+## 11. Operations and handoff
+
+Define retention separately for session metadata, handoff status, approval evidence and deployment observations. Do not store transcripts or contact details in Website Engine. Approve durations with the tenant before enabling collection. Marketing owns contact deletion; retain only permitted audit evidence.
 
 Back up Website Engine and Marketing Engine independently and rehearse mapped-tenant receipt reconciliation after restore. Set measured RPO/RTO; durable ordinary commit is not a promise of zero loss under a nonzero disaster RPO.
 
