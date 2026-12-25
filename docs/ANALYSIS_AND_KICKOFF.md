@@ -1,11 +1,10 @@
-# Website Management Engine — Analysis and Kickoff (Phases 0–1)
+# Website Engine: analysis and kickoff, phases 0 and 1
 
-**Status:** Planning analysis; no implementation implied.
-**Version:** 1.0 · **Date:** December 10, 2026
-**Addendum (2026-12-11):** phases 0–1 are delivered exactly as decomposed below; see `DEVELOPMENT_PLAN.md` §8.1 delivered-state annotations and `OPERATIONS_RUNBOOK.md`.
-**Basis:** `website_management_engine/docs/DEVELOPMENT_PLAN.md` v1.0 and
-[architecture v5](C:/Users/bibo7/gitrepo/project_drafts/multi_tenant_website_management/multi-tenant-website-management-architecture.md).
-**Reference inspected read-only:** `C:/Users/bibo7/gitrepo/abacusipllc/supplier_rating_engine`.
+> **Dated record, December 10, 2026.** This analysis planned the first work packages, before any code existed. File names marked "proposed" and the test commands in section 7 are the intentions of that date; some were built under other names. Phases 0 and 1 were delivered on 2026-12-11. For current facts, read the [development plan](DEVELOPMENT_PLAN.md), [operations runbook](OPERATIONS_RUNBOOK.md) and [AGENTS.md](../AGENTS.md).
+
+**In short:** the work was split into ten slices, from the gateway contract to receipt reconciliation. Two gates needed an outside owner: a restricted database role and a certified local-only intake in Marketing. **Both are still open.**
+
+**Based on** version 1.0 of the plan and [architecture v5](../../../project_drafts/multi_tenant_website_management/multi-tenant-website-management-architecture.md). The reference code, `abacusipllc/supplier_rating_engine`, is outside this repository and was only read.
 
 ## 1. Purpose
 
@@ -98,7 +97,7 @@ Phase numbering in slice IDs is local to this artifact. Order in §7 is executio
   - `OperationAttempt`: durable dispatch intent with dedupe key, lease/fence, retry count, deadline.
   - `OutboxEvent`: inserted in the same transaction as the domain change; dedupe key scoped by partition, operation, subject hash (plan §7; architecture §13.3).
   - `MonitoringEvent`: tenant/site/trigger/subject/generation dedupe; detects, never approves (architecture §17.1).
-- **Reference status:** the supplier engine has no outbox. A search for `outbox` across `C:/Users/bibo7/gitrepo/abacusipllc/supplier_rating_engine` returns no matches. The pattern to reuse is SH-02's idempotent replay and uncertain-write reconciliation (`supplier_rating_engine/docs/SH02_SHARED_RECORDS_DESIGN.md` §2): same key plus same content hash replays idempotently, same key plus different hash becomes an uncertain candidate that only reconciliation resolves. The WME outbox is new design informed by that guard set, not copied code.
+- **Reference status:** the supplier engine has no outbox. A search for `outbox` across `abacusipllc/supplier_rating_engine` returns no matches. The pattern to reuse is SH-02's idempotent replay and uncertain-write reconciliation (`supplier_rating_engine/docs/SH02_SHARED_RECORDS_DESIGN.md` §2): same key plus same content hash replays idempotently, same key plus different hash becomes an uncertain candidate that only reconciliation resolves. The WME outbox is new design informed by that guard set, not copied code.
 - **Acceptance evidence:** domain change, audit row, and outbox row commit atomically; a crashed worker leaves a resumable `OperationAttempt`; a submitted-then-crashed handoff is discoverable from local evidence alone (E-LEAD-02).
 
 ### S3-1 — Readiness projection and operator health (E-03)
@@ -134,7 +133,7 @@ Every phase 0–1 entity from the plan's §4 delivery table appears in a slice a
 
 ## 5. Reference reuse and rejections
 
-Patterns verified in `C:/Users/bibo7/gitrepo/abacusipllc/supplier_rating_engine` (all files listed were opened during this analysis):
+Patterns verified in `abacusipllc/supplier_rating_engine` (all files listed were opened during this analysis):
 
 **Carries over**
 
@@ -173,7 +172,7 @@ Exact references from the plans; every item needs a named owner before the slice
 
 ## 7. Proposed implementation order with verification
 
-Commands are the checks each slice must make exist and pass. No code exists today, so every path below is the named future target in the planning-only tree. Sequencing follows dependency, not package ID.
+Commands are the checks each slice must make exist and pass. No code existed at the time, so every path below is the named future target in the planning-only tree. Sequencing follows dependency, not package ID.
 
 | Step | Delivers | Verification |
 |---|---|---|
@@ -195,5 +194,5 @@ Steps 1–8 are executable without any external owner decision beyond the role/m
 ## 8. Known limits of this analysis
 
 - The plan's proposed source tree has no files yet; every path in this artifact is a target name, verified only against the plan §3 layout and the reference structure.
-- Marketing Engine claims (unsafe legacy intake, C28, missing Google adapter) are repeated review findings from the plans, treated here as gates to verify, not as statements about that project's current code. This analysis did not open `C:/Users/bibo7/gitrepo/silvaengine/marketing_engine/`.
+- Marketing Engine claims (unsafe legacy intake, C28, missing Google adapter) are repeated review findings from the plans, treated here as gates to verify, not as statements about that project's current code. This analysis did not open `silvaengine/marketing_engine/`.
 - The companion agent-system and workbench plans were read only where cross-service contracts matter (lead handoff ownership, inbox authorization, enablement gating); their internal scope is owned by their own kickoff analyses.

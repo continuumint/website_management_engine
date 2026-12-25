@@ -1,105 +1,204 @@
-# Website Management Engine — Operations Runbook
+# Website Engine operations runbook
 
-**Version:** 1.0 · **Date:** December 11, 2026
-**Basis:** `DEVELOPMENT_PLAN.md` v1.0 (§5, §6, §7, §10), plan §8.1 delivered-state annotations.
-Every step names the concrete command and the code surface (mutation/query names) it exercises, or says explicitly that a live-owner action is required. Commands verified 2026-12-11 on the local `wme-pg` container; output tails are pasted as run.
+**Version:** 1.1 · **Updated:** 2026-12-25
 
-## 1. Standing up the environment
+Use this runbook to set up a database, recover uncertain work, respond to an outage and restore from a backup. The [development plan](DEVELOPMENT_PLAN.md) explains the design. To run the full local stack, start with the [gateway README](../../docker-website-management-gateway/README.md).
 
-1. **Database container** (plan §3 style: PostgreSQL only, no silent backend fallback):
+| Situation | Go to |
+|---|---|
+| I need a database for development or tests | [1. Set up a database](#1-set-up-a-database) |
+| I don't know whether a write succeeded | [2. Resolve an uncertain write](#2-resolve-an-uncertain-write) |
+| A provider account must be cut off | [3. Revoke access](#3-revoke-access) |
+| Marketing or the model is down | [4. Handle an outage](#4-handle-an-outage) |
+| How long is data kept? | [5. Retention](#5-retention) |
+| I need to back up, restore or remove a tenant | [6. Backup, restore and offboarding](#6-backup-restore-and-offboarding) |
 
-   ```sh
-   docker run -d --name wme-pg \
-     -e POSTGRES_USER=wme -e POSTGRES_PASSWORD=wme-local -e POSTGRES_DB=wme \
-     -p 5432:5432 postgres:16
-   docker exec wme-pg pg_isready -U wme   # -> accepting connections
-   ```
+**Owner action** marks a step that the Engine cannot do and that needs a named person.
 
-2. **Schema and RLS install** — one command, full chain 0001–0007 (lead pilot, RLS, content, release, locale/measurement, improvement/operations, social):
+> The commands were first run on 2026-12-11. The restore command in section 6 has since been corrected and has not been run again. Rehearse it before you rely on it.
 
-   ```sh
-   cd website_management_engine/migration
-   DATABASE_URL="postgresql+psycopg2://wme:wme-local@localhost:5432/wme" alembic upgrade head
-   ```
+## 1. Set up a database
 
-   Rollback drill (plan §9 keeps migration evidence separate): `alembic downgrade -1 && alembic upgrade head`. Migration 0002's RLS install path fails hard when an expected policy is absent (`utils/rls.py:create_rls_policies` — no warn-and-continue).
+These steps create a standalone database for development or tests. The Compose stack creates its own and migrates it with `engine-migrate`. Stop that stack first, or change the port below, because both use port 5432.
 
-3. **Test suites, both modes** (from the repo root):
+### Start PostgreSQL
 
-   ```sh
-   TEST_DATABASE_URL="postgresql+psycopg2://wme:wme-local@localhost:5432/wme" \
-     python -m pytest website_management_engine/website_management_engine/tests -q
-   # -> 168 passed, 15 warnings in 7.40s
-   python -m pytest website_management_engine/website_management_engine/tests -q
-   # -> 124 passed, 44 skipped, 2 warnings in 3.70s
-   ```
+```sh
+docker run -d --name wme-pg \
+  -e POSTGRES_USER=wme -e POSTGRES_PASSWORD=wme-local -e POSTGRES_DB=wme \
+  -p 127.0.0.1:5432:5432 postgres:16
+docker exec wme-pg pg_isready -U wme
+```
 
-   Unit mode skips PostgreSQL-certified cases and labels them accordingly; RLS and concurrent-write claims are only certified by the `TEST_DATABASE_URL` run (plan §9).
+`docker stop` and `docker start` keep the data. If you remove the container, create it again and repeat the migrations.
 
-4. **Non-superuser runtime role.** The `wme` user is a migration/admin credential; a superuser bypasses RLS and must never issue runtime queries. `tests/test_postgres_certification.py` (line 90) creates the runtime role the engine model assumes: `wme_runtime`, `NOSUPERUSER NOBYPASSRLS`, not any table owner. All runtime SQL runs through `utils/rls.set_rls_context` (transaction-local `app.tenant_id`) under an equivalent non-superuser principal. Deployment action: provision the production runtime role with these properties; owner assignment is a plan §10 item.
+### Create the tables
 
-5. **Stop / restart** — `docker stop wme-pg` and `docker start wme-pg`; the container's data volume survives both by default. A removed container (`docker rm` then the `docker run` above) starts empty and needs step 2 again. The in-suite restart drill runs stop-start semantics against a fresh session (`tests/test_pilot_operations.py::test_committed_job_state_reads_back_from_fresh_session`); a live container restart/restore with Marketing-local evidence is the open E-03 exit gate.
+From `website_management_engine/migration/`:
 
-## 2. Unknown-write reconciliation (E-06 / E-09)
+```sh
+DATABASE_URL="postgresql+psycopg2://wme:wme-local@localhost:5432/wme" alembic upgrade head
+```
 
-**Fenced semantics.** One deploy claim per deploy run, one publication claim per (version, destination); a fence token gates every renewal, completion, and observation append.
+This runs migrations `0001` to `0007` and turns on row security. It stops if a security policy cannot be installed.
 
-- Where tokens are issued: the begin mutations return the token once in their response — `beginDeployRun` (`mutations/release.py`: `data["fence_token"]`) and `beginSocialPublication` (`mutations/social.py`, same). `beginDeployRun` refuses a wrong manifest hash with `STALE_SUBJECT` and a missing recorded human approval with `FORBIDDEN` (approvals go through `recordContentDecision`, which binds the exact subject hash — no new approval path at the release layer).
-- How tokens are validated: the engine stores only a hash — `models/repositories/deploy_run_repo.py:fence_token_hash` and `models/repositories/social_publication_repo.py:fence_token_hash`. Every fenced mutation (`renewDeployLease`, `completeDeployRun`, `appendProviderDeployment`, `recordSocialPublicationObservation`, `reconcileSocialPublication`) passes the presented token into `check_fence`, which raises `FORBIDDEN` on hash mismatch: a stale worker is not the fenced owner. Replaying the begin call with identical arguments returns the existing claim and token; nothing mints a second concurrent claim.
-- Reconciling an unknown outcome (E-OPS-01 procedure):
-  1. **Observe unknown.** `completeDeployRun` records `unknown`, `renewDeployLease` on an expired lease parks the run in `pending_reconciliation`; `recordSocialPublicationObservation` records outcome `unknown`. Lease expiry alone never proves a write failed (plan §7); the run/publication simply parks.
-  2. **No blind retry.** Do not re-run the begin mutation as if the claim were new — the existing claim replays, never re-executes, and the external write may already exist. An email or other loose identifier is not a dedupe identity; only the stored claim key and fence token are.
-  3. **Reconcile findings.** `reconcileSocialPublication` (`mutations/social.py`) applies a verified finding to the parked publication. `not-found` cannot prove absence: the publication stays pending (the provider may be slow, not failed). Append-only observations are never edited.
-  4. **Live-owner action required** for the actual external verdict: the provider read that yields a verified finding happens at the owning provider account, not in this engine. Until live LinkedIn/X/Bluesky execution exists, this step stays a human/authorized-client action; the engine records it and never invents it.
-- Proof surfaces: `tests/test_release_integrity.py`, `tests/test_social.py` (stale-fence and unknown-outcome cases; E-OPS-01).
+> `alembic downgrade -1` **drops the social tables and their data.** Use it only to rehearse a rollback on a disposable database.
 
-## 3. Account/provider revocation
+### Run the tests
 
-- **Credential handling.** Connection mutations (`linkSocialAccount`, `createAnalyticsConnection` in `mutations/measurement.py`, and the E-07 mappings) store a credential *reference* only and refuse secret-shaped values (`models/repositories/analytics_connection_repo.py:require_credential_reference`). The secret material lives in the gateway secret resolver, outside this repository.
-- **Rotation** is a live-owner action: change the material in the gateway secret store; the engine record's opaque reference does not change. Revocation of provider access likewise happens at the provider. Do not put material in `credential_ref` — the mutation path rejects it.
-- **Record-level isolation after revocation.** Every connection row is tenant-partitioned; RLS is enabled and forced on all 42 tenant tables (`pg_class.relrowsecurity AND relforcerowsecurity` = 42 on the certified container), and `set_rls_context` scopes every transaction, so a deactivated connection's writes cannot leak into another partition.
-- **Operator surface after revocation.** `siteReadiness` (`queries/site_readiness.py`) derives connection states from recorded rows only: no active Marketing connection row ⇒ `missing`/`blocked` and the corresponding named gates open; no recorded analytics connection keeps the measurement gate open. Readiness is evidence-derived, nothing is a stored flag, and nothing defaults to green — a revoked connection turns the gates on by itself.
+From `website_management_engine/`:
 
-## 4. Unavailable Marketing / model service
+```sh
+# Offline: PostgreSQL tests are skipped
+python -m pytest website_management_engine/tests -q
 
-- **Readiness projection is the first check.** `siteReadiness(siteId)` (`queries/site_readiness.py`, resolver `resolve_site_readiness`) surfaces every open gate from recorded evidence: `assistant-config-not-active`, `marketing-connection-missing`, `marketing-connection-blocked`, `marketing-intake-certification` (the S0-4 register in code form; certification requires recorded `readiness_evidence` plus a non-empty `contract_version`).
-- **Jobs stay paused.** `rules/__init__.py:JOB_REGISTRY` registers `session-expiry`, `handoff-retention`, `receipt-reconciliation` all with `enabled=False`; `enabled_jobs()` is empty by default and no default code path runs a job. Enabling one is an explicit coded, reviewed deployment decision. There is no scheduler in this repo — invocation is by the deployment's scheduler calling the registered callable per tenant partition.
-- **Behavior during the outage.** Pending handoffs hold `PendingReconciliation` (`mutations/lead_handoff.py:reconcileLeadHandoff` records the honest state; plan §7 state machine). Reconciliation without a certified lookup is an honest no-op that reports what it reviewed and changes nothing (`rules/receipt_reconciliation.py` — the Marketing certified receipt lookup, injected by the caller, is the E-03 exit gate). Nothing auto-fails and nothing retries blindly. GEO/analytics unavailability never produces a zero-citation or zero-evidence metric (E-ANA-01).
-- **Live-owner action required** to resume: certify the local-only intake per the S0-4 register and only then inject the certified receipt lookup and un-pause jobs explicitly.
+# With PostgreSQL: use a disposable database
+TEST_DATABASE_URL="postgresql+psycopg2://wme:wme-local@localhost:5432/wme" \
+  python -m pytest website_management_engine/tests -q
+```
+
+In PowerShell, set the variable first with `$env:TEST_DATABASE_URL = "…"`.
+
+The second command rolls migrations back and forward, so it deletes improvement and social records. Only this run tests row security and concurrent writes.
+
+### Use a restricted role for the service
+
+The `wme` user above is a superuser. Superusers bypass row security, so use it only for migrations.
+
+**Owner action:** create a separate runtime role that:
+
+- is not a superuser and has no `BYPASSRLS`
+- owns none of the tables
+- can select, insert, update and delete, but cannot change the schema
+
+The tests create such a role, `wme_runtime`; see [test_postgres_certification.py](../website_management_engine/tests/test_postgres_certification.py). The default Compose stack does not use one yet.
+
+## 2. Resolve an uncertain write
+
+Use this when a deployment or social post may or may not have gone through.
+
+**Do not start it again.** The provider may already have acted. A timeout or an expired lease does not prove that it failed.
+
+### How claims work
+
+- `beginDeployRun` and `beginSocialPublication` claim the work and return a fence token. There is one claim per deployment run, and one per post version and destination.
+- The Engine stores only a hash of the token. Every later step must present the token, and the wrong one returns `FORBIDDEN`.
+- Repeating the begin call with the same arguments returns the existing claim. It does not start a second one.
+- `beginDeployRun` returns `STALE_SUBJECT` for the wrong manifest hash and `FORBIDDEN` if no person has approved the release.
+
+### What to do
+
+1. **Confirm the state.** An uncertain deployment is recorded as `unknown`, or as `pending_reconciliation` after its lease expires. An uncertain post is recorded as `unknown`.
+2. **Find out what happened. Owner action:** check the provider's own account. The Engine does not contact providers.
+3. **Record the finding.** For a post, use `reconcileSocialPublication`. If the provider shows nothing, the post stays pending: it may only be delayed.
+4. **Keep the evidence.** Observations are added, never edited.
+
+For lead handoffs, the same rule applies: look up the receipt by the original submission key and record the result with `reconcileLeadHandoff`.
+
+The tests for this behavior are [test_release_integrity.py](../website_management_engine/tests/test_release_integrity.py) and [test_social.py](../website_management_engine/tests/test_social.py).
+
+## 3. Revoke access
+
+The Engine stores a *reference* to each credential, never the credential. It rejects values that look like secrets.
+
+| Task | Where |
+|---|---|
+| Rotate a credential | **Owner action:** change it in the deployment's secret store. The Engine's reference stays the same. |
+| Revoke a provider's access | **Owner action:** revoke it at the provider |
+| Confirm the effect | Read `siteReadiness` |
+
+Readiness comes from recorded evidence, not from a stored flag. Without an active Marketing connection, it reports the connection as `missing` or `blocked`. Without an analytics connection, the measurement requirement stays open.
+
+Changing a credential at the provider does not update the Engine's records by itself. Check that the recorded connection state matches.
+
+## 4. Handle an outage
+
+1. **Read `siteReadiness`.** It names what is open:
+
+   | Requirement | Meaning |
+   |---|---|
+   | `assistant-config-not-active` | No active assistant configuration |
+   | `marketing-connection-missing` | No Marketing connection is recorded |
+   | `marketing-connection-blocked` | A connection exists but is not usable |
+   | `marketing-intake-certification` | Evidence or a contract version is missing |
+
+2. **Leave uncertain handoffs pending.** Nothing fails or retries on its own.
+3. **Look for handoffs stuck in `Submitting`.** Read `leadHandoffList` with `recoveryState: "Submitting"`. The sweep does not find these yet.
+4. **Do not record zeros.** An unavailable analytics or search source is missing data, not no traffic.
+5. **Before resuming, owner action:** confirm that Marketing passes [certification](MARKETING_CERTIFICATION.md) and provides a receipt lookup.
+
+### Scheduled jobs
+
+The Engine defines three jobs. **All are paused, and this project contains no scheduler.** To enable one, change its registry entry through code review, then have the deployment's scheduler call it once per tenant.
+
+| Job | Suggested schedule | What it does |
+|---|---|---|
+| `session-expiry` | Every 5 minutes | Expires visitor sessions past their limit |
+| `handoff-retention` | Daily at 03:00 | Flags handoffs past their retention period |
+| `receipt-reconciliation` | Every 10 minutes | Looks up receipts for `PendingReconciliation` handoffs |
+
+`receipt-reconciliation` needs a receipt lookup supplied by the caller. Without one, it reports what it reviewed and changes nothing.
+
+> **Do not enable `receipt-reconciliation` yet.** It misses handoffs stuck in `Submitting`, and it looks up each resolved handoff twice.
 
 ## 5. Retention
 
-- **Record-class defaults** (code, `rules/__init__.py`): `DEFAULT_RETENTION_DAYS = {"Received": 90, "Failed": 180, "Cancelled": 90}` for terminal `LeadHandoff` rows. Short-lived: the `session-expiry` job calls `rules/session_expiry.py:expire_due_sessions` to expire `AssistantSession` rows past `expires_at` per the pinned config policy; the operator-facing mutation is `expireAssistantSession` (`schema_snapshot.graphql:752`). Long-lived: approval evidence and deployment observations are immutable/append-only (`appendProviderDeployment`, `recordSocialPublicationObservation` — no edits, replay-protected).
-- **Durations are marked tenant-pending.** Per architecture §8 the 90-day lead retention is a pilot default pending the tenant's approval; the defaults are configuration the job accepts via `durations`, never hard behavior. Approving durations with the tenant is a live-owner action before collection enables.
-- **Mechanics.** The `handoff-retention` job (schedule `0 3 * * *`) flags terminal handoffs past their window in deduped outbox events carrying identifiers and the payload fingerprint only; idempotent forever by the `partition + operation + stable payload` dedupe. The engine stores no contact PII (E-PII-01); actual deletion of personal data happens at the owning service (Marketing Engine's restricted inbox/export — S0-4 register), while the engine's flags preserve minimal audit (plan §10).
-- **No scheduled execution by default:** the jobs are PAUSED pilots; run explicitly per the §4 invocation note or in tests (`tests/test_pilot_operations.py`).
+| Record | Default | Status |
+|---|---|---|
+| Handoff, received or cancelled | 90 days | Proposed; the tenant must approve it |
+| Handoff, failed | 180 days | Proposed; the tenant must approve it |
+| Visitor session | Set by the approved assistant configuration | Expired by `session-expiry` or `expireAssistantSession` |
+| Approvals and deployment observations | Kept | Added to, never edited |
 
-## 6. Offboarding and restore gates (plan §10)
+`handoff-retention` does not delete anything. It writes one event for each handoff past its period, with identifiers and a fingerprint but no contact details. Repeated runs do not create duplicates.
 
-1. **Independent backups.** Engine database:
+Marketing deletes contact details, on its own schedule. An event in the Engine does not prove that it has.
 
-   ```sh
-   docker exec wme-pg pg_dump -U wme -d wme > wme-backup-$(date +%F).sql
-   ```
+## 6. Backup, restore and offboarding
 
-   Marketing Engine is backed up independently by its owner; this runbook does not cover it (service boundary, plan §10). Backup scheduling and rehearsal cadence: **live-owner action pending** — no certified backup schedule has been rehearsed yet.
-2. **Restore drill.**
+### Back up
 
-   ```sh
-   docker run -d --name wme-pg-restore \
-     -e POSTGRES_USER=wme -e POSTGRES_PASSWORD=wme-local -e POSTGRES_DB=wme \
-     -p 5432:5433 postgres:16
-   cat wme-backup-YYYY-MM-DD.sql | docker exec -i wme-pg-restore psql -U wme -d wme
-   # verify isolation surface survived the restore:
-   docker exec wme-pg-restore psql -U wme -d wme -tAc \
-     "SELECT count(*) FROM pg_class WHERE relrowsecurity AND relforcerowsecurity"
-   # -> 42
-   ```
+```sh
+docker exec wme-pg pg_dump -U wme -d wme > wme-backup-$(date +%F).sql
+```
 
-   The policy count must equal the certified number; a lower count means the restore is not the isolation-certified surface — do not point runtime at it. Then `alembic downgrade -1 && alembic upgrade head` against it as the rollback drill.
-3. **Receipt reconciliation after restore.** Re-run the `receipt-reconciliation` sweep — `rules/receipt_reconciliation.py:reconcile_pending_handoffs` (job `receipt-reconciliation`; operator-facing state reads go through `reconcileLeadHandoff` and the handoff health queries) — over the restored store with the original `submission_key`s; the sweep never re-mints keys — a restored `submission_key` is the dedupe identity. Mapped-tenant reconciliation against the live Marketing service after restore: **live-owner action pending the certified receipt lookup (E-03 exit gate).**
-4. **Offboarding.** Decommission steps the engine code carries: none beyond revocation (§3) and retention flags (§5); a tenant is not deleted by any delivered mutation (`create_tenant` only creates and `models/postgresql/tenant.py` carries a status default) — removing a tenant with its minimal retained audit is a deliberate, owner-approved operation. Live-owner actions pending tooling and evidence: minimal-audit export, measured RPO/RTO (plan §10 requires measured values; only a durable-commit expectation exists today), and the offboarding rehearsal itself.
+The file contains tenant records, so store it securely. It does not contain database roles; recreate the runtime role separately.
 
-## Limits of this runbook
+**Owner action:** Marketing backs up its own data. No backup schedule has been set or rehearsed for either system.
 
-Live gateway deployment, the workbench gateway session, A2A runtime, a real model provider, live Marketing intake, and live social providers are not delivered; every section above marks the operator steps that depend on them as live-owner actions. Commands in §1, §2 evidence checks, §5 defaults, and the §6 restore/RLS verification were run as written on 2026-12-11.
+### Restore
+
+Restore to a new container on another port, so that the original stays untouched:
+
+```sh
+docker run -d --name wme-pg-restore \
+  -e POSTGRES_USER=wme -e POSTGRES_PASSWORD=wme-local -e POSTGRES_DB=wme \
+  -p 127.0.0.1:5433:5432 postgres:16
+docker exec wme-pg-restore pg_isready -U wme
+cat wme-backup-YYYY-MM-DD.sql | docker exec -i wme-pg-restore psql -v ON_ERROR_STOP=1 -U wme -d wme
+```
+
+If the backup grants access to a runtime role, create that role before you load it.
+
+Check that row security survived:
+
+```sh
+docker exec wme-pg-restore psql -U wme -d wme -tAc \
+  "SELECT count(*) FROM pg_class WHERE relrowsecurity AND relforcerowsecurity"
+```
+
+The answer must be `42` at migration `0007`. **If it is lower, do not connect the service to this database.**
+
+Then:
+
+1. Connect with the restricted runtime role and confirm that one tenant cannot read another's records.
+2. Reconcile unresolved handoffs by their original submission keys. Never create new keys. **Owner action:** this needs Marketing's certified receipt lookup.
+3. Record how long recovery took and how much data was lost, and compare both with the agreed targets.
+
+### Remove a tenant
+
+No operation deletes a tenant. **Owner action:** plan each removal with the tenant's owner. It needs revoked access (section 3), an agreed retention outcome (section 5) and an export of the audit records that must be kept. The export tooling does not exist, and the process has not been rehearsed.
+
+## What this runbook does not cover
+
+These parts are not delivered: live Marketing intake, a real model provider, live social providers, and an approved deployment with a restricted database role.

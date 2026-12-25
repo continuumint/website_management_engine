@@ -1,29 +1,41 @@
-# Marketing Intake Certification
+# Marketing intake certification
 
-How to certify any candidate repo's legacy Marketing Engine lead-intake path
-against the §4.2 live-intake gate (criteria C1-C5), and what the gate verdicts
-mean. The harness lives at `scripts/certify_marketing_intake.py`; its unit-mode tests live at
-`website_management_engine/website_management_engine/tests/test_marketing_certification_harness.py`.
+**Result: not certified.** The assessed Marketing Engine fails C1, C4 and C5. Live lead intake must stay off.
 
-## Running the harness
+This page explains the five checks, how to run them and what Marketing's owner must change.
+
+| Check | Question | `marketing_engine` at `63d82fc` |
+|---|---|---|
+| C1 | Do concurrent submissions with one key create one lead? | Failed |
+| C2 | Do the lead and receipt commit together? | Static pass |
+| C3 | Can the inbox read what intake wrote? | Static pass |
+| C4 | Does replay stay out of the CRM? | Failed |
+| C5 | Does intake stay local? | Failed |
+
+**A static pass means that the source looks right. It does not show that the service behaves correctly.** The assessment was recorded on 2026-12-12 and repeated on 2026-12-23.
+
+## Run the checks
+
+Run these commands from the repository root. The [script](../scripts/certify_marketing_intake.py) only reads the candidate; it never changes it.
 
 ```bash
-# against any candidate repo (read-only on the candidate)
+# check a candidate
 python website_management_engine/scripts/certify_marketing_intake.py \
     --repo <candidate-repo> --json report.json
 
-# against the in-tree compliant reference (must always report PASS)
+# check the built-in example, which must always pass
 python website_management_engine/scripts/certify_marketing_intake.py --reference
 
-# a subset of criteria
+# run only some checks
 python website_management_engine/scripts/certify_marketing_intake.py \
     --repo <candidate-repo> --criteria C1,C4
 ```
 
-Exit code 0 only when every checked criterion reports PASS. UNKNOWN counts as
-failure. Reports are written to stdout and optionally to `--json`.
+The exit code is 0 only when every selected check passes. `UNKNOWN` counts as a failure. Add `--json` to save the report to a file.
 
-## Criteria
+The script has its own tests in [test_marketing_certification_harness.py](../website_management_engine/tests/test_marketing_certification_harness.py).
+
+## What each check looks for
 
 | ID | Criterion | What passes mechanically | What fails |
 |----|-----------|--------------------------|------------|
@@ -33,9 +45,9 @@ failure. Reports are written to stdout and optionally to `--json`.
 | C4 | Replay exclusion | Every send in the replay call closure is guarded by a `local_only` check, or the closure transmits nothing. Executed replay probe makes zero forward calls in local-only mode. | An unguarded provider dispatch or network call reachable from the replay path. |
 | C5 | Local-only intake | Every network-capable call in the receive/forward closure is guarded by `local_only`. Executed intake probe makes zero network calls with `local_only=True`. | An unguarded dispatch to an external endpoint reachable from the intake path, or no local-only mode at all. |
 
-## Evidence modes
+## Static and dynamic results
 
-Every verdict labels its mode:
+Every result names how it was reached:
 
 - `static` — AST/source facts extracted from the candidate (file:line
   evidence). Used for candidates whose `receive_lead(context, payload)` gives
@@ -48,19 +60,16 @@ Every verdict labels its mode:
   probes concurrency (C1), crash-atomicity (C2), readback (C3), and recorded
   forward calls in local-only mode (C4, C5).
 
-A criterion fails if any executed mode found a failure. Probes never mask a
-static failure and vice versa.
+A check fails if either mode finds a failure. A pass in one mode never hides a failure in the other.
 
-The legacy Marketing Engine is importable but has no injectable store, so its
-verdicts are static, backed by an executed informational probe of its own
-`compute_dedupe_key` (recorded under "executed probe" in the report).
+The current Marketing Engine does not accept a test store, so its results are static. The report's "executed probe" line shows one extra observation about its `compute_dedupe_key` function; it does not affect the result.
 
-## Report against ../silvaengine/marketing_engine (HEAD 63d82fc, read-only)
+## Recorded report: Marketing Engine
 
-Recorded 2026-12-12 with `--repo ../silvaengine/marketing_engine`. Exit 1.
+Candidate `../silvaengine/marketing_engine` at `63d82fc`, recorded 2026-12-12. Exit code 1. The output below is unedited, except that the target path is shortened.
 
 ```
-CERTIFICATION REPORT — target: C:\Users\bibo7\gitrepo\silvaengine\marketing_engine
+CERTIFICATION REPORT — target: silvaengine/marketing_engine
 dynamic probes: unavailable (receive_lead(context, payload) exposes no injectable store/forwarder)
 executed probe [legacy-dedupe-exec]: {"case_insensitive_reach_same_key": false, "key_len": 85}
 
@@ -111,16 +120,14 @@ C5: FAIL   [mode: static]
 OVERALL: FAIL
 ```
 
-The executed informational probe runs the legacy `compute_dedupe_key` against
-a payload with differently-cased email text and reports the observed
-determinism fact; it is not verdict-bearing.
+The executed probe compares the keys for one email address written in different letter case. It is informational and does not affect the result.
 
-## Report against the in-tree compliant reference
+## Recorded report: built-in example
 
-Recorded 2026-12-12 with `--reference`. Exit 0.
+Recorded 2026-12-12 with `--reference`. Exit code 0.
 
 ```
-CERTIFICATION REPORT — target: C:\Users\bibo7\AppData\Local\Temp\certify_ybx645sc
+CERTIFICATION REPORT — target: <temporary folder>
 dynamic probes: available
 
 C1: PASS   [mode: dynamic]
@@ -158,7 +165,9 @@ C1 (8-row race in the executed probe), C2 (orphaned row under the crash
 probe), C4, and C5; `test_marketing_certification_harness.py` pins both
 directions without needing the legacy repo present.
 
-## What the Marketing Engine owner must change to reach PASS
+## What Marketing's owner must change
+
+Line numbers refer to `63d82fc`.
 
 1. **C1 — add the unique key and upsert.** Add a UNIQUE constraint on
    `(partition_key, dedupe_key)` to the `lead_intake` table in both backends
@@ -182,7 +191,7 @@ directions without needing the legacy repo present.
    reads the same keyspace. Keep the receipt fields on that same row write if
    the repo layer ever splits writes, so the atomicity never regresses.
 
-## Limitations
+## Limits of these checks
 
 - Static verdicts on an un-modifiable candidate cannot execute its code, so
   C1's static FAIL is structural (schema fact + check-then-insert shape),

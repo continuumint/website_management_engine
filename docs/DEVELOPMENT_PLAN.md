@@ -1,26 +1,36 @@
-# Website Management Engine — Development Plan
+# Website Engine development plan
 
-**Status:** E-00–E-09 have records or API contracts. Local PostgreSQL results do not establish pilot readiness, deployment integrity or provider execution. Prioritize E-03 receipt recovery with Marketing. See the [delivery plan](../../DEVELOPMENT_PLAN.md) and [operations runbook](OPERATIONS_RUNBOOK.md).
+**Status:** every work package has code and local tests; not approved for public use · **Version:** 1.2 · **Updated:** 2026-12-25
 
-**Version:** 1.1 · **Date:** December 23, 2026
+This plan defines what the Engine stores, how it guards that data and what still has to be proven. For platform status and shared terms, see the [delivery plan](../../website_management_platform/docs/DEVELOPMENT_PLAN.md).
 
-**Project:** `C:\Users\bibo7\gitrepo\continuumint\website_management_engine`
+| You want to… | Go to |
+|---|---|
+| Know what the Engine owns | [2. Product priorities and ownership](#2-product-priorities-and-ownership) |
+| Understand the data model | [4. Persistence and entities](#4-persistence-and-entities) |
+| Know who may do what | [5. Contracts and authorization](#5-contracts-and-authorization) |
+| Follow a lead | [6. Lead handoff](#6-lead-handoff-and-local-only-contract) |
+| Look up an operation | [8.1 Operations](#81-operations) |
+| Check what is delivered | [8.2 Implementation status](#82-implementation-status) |
+| Find the test for a rule | [10. Evidence index](#10-evidence-index) |
 
-## 1. Purpose and planning basis
+### Open work
 
-Build the website platform's gateway-hosted system of record. The engine stores facts, immutable versions, human decisions, and recovery evidence. It enforces authorization, tenant isolation, valid references, and lifecycle transitions. Agent reasoning and provider execution belong to the companion agent system.
+| Item | Why it matters |
+|---|---|
+| Recover handoffs stuck in `Submitting` | The sweep reads only `PendingReconciliation`, so a worker that stops mid-submission leaves a record nobody recovers. |
+| Look up each receipt once | The sweep calls the lookup twice per resolved handoff, and the two answers could differ. |
+| Use a restricted database role | The default stack connects as a superuser, which bypasses row security. |
+| Certify Marketing intake | C1, C4 and C5 fail. See the [certification report](MARKETING_CERTIFICATION.md). |
+| Check release contents when freezing | E-06 must reject missing, stale, cross-site or unapproved content. See [section 8.2](#82-implementation-status). |
 
-Use the architecture plan v5 as the system specification:
-[Architecture and delivery plan](C:/Users/bibo7/gitrepo/project_drafts/multi_tenant_website_management/multi-tenant-website-management-architecture.md).
-The user's selected project location is `continuumint`; it supersedes the older proposed `abacusipllc` location in that document.
+## 1. Purpose
 
-Follow the structure and separation of concerns in
-[Supplier Rating Engine development plan](C:/Users/bibo7/gitrepo/abacusipllc/supplier_rating_engine/docs/DEVELOPMENT_PLAN.md).
-Reuse patterns after inspecting their current contracts; do not inherit supplier entities, permissions, credentials, deployment settings, or completed-status claims.
+The Engine is the website platform's system of record. It stores facts, immutable versions, human decisions and recovery evidence. It enforces permissions, tenant isolation, valid references and allowed state changes. Reasoning and provider calls belong to the [Agent](../../website_management_agent_system/docs/DEVELOPMENT_PLAN.md). Views and human decisions belong to the [Workbench](../../website_management_workbench/docs/DEVELOPMENT_PLAN.md).
 
-Companion plans:
-[Agent system](../../website_management_agent_system/docs/DEVELOPMENT_PLAN.md) and
-[Workbench](../../website_management_workbench/docs/DEVELOPMENT_PLAN.md).
+[Architecture v5](../../../project_drafts/multi_tenant_website_management/multi-tenant-website-management-architecture.md) is the system specification. It is kept outside this repository. Where it names `abacusipllc` as the project location, `continuumint` replaces it.
+
+The code structure follows the Supplier Rating Engine, another project outside this repository. Only its patterns were reused, not its entities, permissions, credentials or status claims.
 
 ## 2. Product priorities and ownership
 
@@ -38,9 +48,11 @@ Social posting is website-owned in the later delivery phase, limited initially t
 
 ## 3. Architecture and repository conventions
 
-Use Python, Graphene, SQLAlchemy, PostgreSQL and Alembic, following the supplier engine's file-per-entity and repository boundaries. Preserve the gateway deployment hook and module-manifest pattern. PostgreSQL is the first implementation; reject unsupported backends rather than silently falling back to a different store.
+The Engine uses Python, Graphene, SQLAlchemy, PostgreSQL and Alembic, with one file per entity and a repository layer. PostgreSQL is the only backend; any other setting is refused.
 
-The proposed service registration is `wme`, class `WebsiteManagementEngine`, method `website_management_graphql`, with authenticated POST dispatch through `silvaengine_gateway`. Confirm exact gateway initialization, dispatch return type, GraphQL error handling, secret resolution, and principal fields before implementing the manifest.
+The gateway serves class `WebsiteManagementEngine` at `POST /{endpoint_id}/website_management_graphql`. A valid session is required.
+
+The diagram shows the target system. The public relay, live model and provider paths are not delivered.
 
 ```mermaid
 flowchart LR
@@ -61,31 +73,9 @@ flowchart LR
 
 All service-to-service operations carry an authorized tenant/site mapping. An arrow through the gateway is not a shared database or cross-service transaction. Public rendering continues from the last deployed site during control-plane outages.
 
-Planned layout:
+See [AGENTS.md](../AGENTS.md#layout) for the source layout.
 
-```text
-website_management_engine/
-  docs/DEVELOPMENT_PLAN.md
-  website_management_engine/
-    main.py
-    schema.py
-    handlers/config.py
-    models/postgresql/<entity>.py
-    models/repositories/<entity>_repo.py
-    types/<entity>.py
-    queries/<entity>.py
-    mutations/<operation>.py
-    utils/actors.py
-    utils/rls.py
-    tests/
-  migration/versions/
-  scripts/
-  pyproject.toml
-```
-
-The tree is proposed structure, not a request to create source files in this documentation-only setup.
-
-## 4. Persistence and entity delivery
+## 4. Persistence and entities
 
 Every tenant-owned row includes a gateway-derived partition, stable UUID, timestamps, server-derived actor, and revision where mutable. Use composite tenant-scoped foreign keys, unique constraints, bounded pagination, and explicit lifecycle indexes. Store secret references rather than secrets.
 
@@ -159,7 +149,7 @@ erDiagram
 
 ## 5. Contracts and authorization
 
-Define a versioned schema snapshot and shared fixtures before consumers implement against it. The following operation groups are proposed interfaces, not claims that gateway endpoints already exist.
+The [schema snapshot](../schema_snapshot.graphql) is the contract. Consumers are checked against it. The table shows what each group of operations covers; [section 8.1](#81-operations) lists every operation.
 
 | Group | Reads | Mutations and guards |
 |---|---|---|
@@ -177,14 +167,14 @@ Enable and force PostgreSQL RLS on every tenant table, use a runtime role withou
 
 ## 6. Lead handoff and local-only contract
 
-The inspected old intake stages a lead for later CRM replay; it is not yet the required durable local inbox contract. The Marketing Engine owner must provide:
+Marketing's current intake stages a lead for later replay to a CRM. That is not the durable, local-only inbox this platform needs. The Marketing owner must provide:
 
 - Source/policy-aware local-only intake and explicit exclusion from replay, direct forwarding, and enrichment/follow-up paths for this source.
 - A unique tenant-scoped transport idempotency key, conflict on changed confirmed payload, atomic lead-plus-receipt commit, and authorized receipt lookup.
 - Durable retention, restricted inbox/export, redacted auditing, notifications without PII, backup and restore.
 - Verified service permissions and tenant/site mapping; website membership alone grants neither lead PII access nor ad authority.
 
-Do not enable intake against the unsafe legacy operation by adding an unverified `local_only` flag to a request. Capability readiness must be supported by contract and observed behavior.
+**Do not work around this by adding a `local_only` flag to a request.** The current service ignores it. Readiness needs both a contract and observed behavior.
 
 ```mermaid
 sequenceDiagram
@@ -236,7 +226,7 @@ Commit domain changes, audit and local outbox atomically. Use unique dedupe cons
 
 ## 8. Delivery backlog and dependencies
 
-System phases follow architecture v5. The table defines acceptance targets; §8.1 distinguishes them from the implementation.
+The phases follow architecture v5. This table sets the acceptance targets. [Section 8.2](#82-implementation-status) says what has been delivered against them.
 
 | Work package | System phase | Deliverables | Done when |
 |---|---|---|---|
@@ -251,11 +241,11 @@ System phases follow architecture v5. The table defines acceptance targets; §8.
 | E-08 Improvement/operations | 7 | GEO evidence, insights, proposals, provisioning and recovery records | Evidence provenance and offboarding/restore gates pass |
 | E-09 Social | 8 | Exact-version/account decisions, publication intents/observations | LinkedIn/X/Bluesky isolation and partial/unknown outcomes tested |
 
-Ad readiness must be provider/account-specific. Prior review identified provider-only credential caching (C28), incomplete live OpenAI Ads certification and no Google Ads adapter. Treat these as Marketing Engine gates to reverify, not changes delivered in this repository.
+Ad readiness must be provider/account-specific. An earlier review of Marketing found credentials cached by provider only (C28), incomplete live certification for OpenAI Ads and no Google Ads adapter. Marketing's owner must recheck these; nothing in this repository changes them.
 
-### 8.1 Operations enumeration
+### 8.1 Operations
 
-The GraphQL schema surface is frozen in `website_management_engine/schema_snapshot.graphql`. `website_management_engine/tests/test_schema_snapshot.py` is the byte-deterministic drift guard and the structured-error contract test (`FORBIDDEN`, `STALE_SUBJECT`, `CONFLICT`, `PENDING_RECONCILIATION`); it fails the build when the SDL diverges from `WebsiteManagementEngine.build_graphql_schema()`. Regenerate with `python scripts/export_graphql_schema.py`. The 31 root `Query` fields and 35 root `Mutation` fields are enumerated below by domain with their declared argument lists.
+The schema has 31 queries and 35 mutations. A test compares the running schema with the [snapshot](../schema_snapshot.graphql) byte for byte and fails if they differ. After an intended change, run `python scripts/export_graphql_schema.py`, then update these tables.
 
 **Sites/Assistant**
 
@@ -368,26 +358,36 @@ The GraphQL schema surface is frozen in `website_management_engine/schema_snapsh
 |---|---|---|
 | `createTenant` | mutation | `hmacSecretRef: String!`, `status: String`, `tenantName: String!` |
 
-### 8.2 Implementation and remaining checks
+### 8.2 Implementation status
 
-The Engine schema is v0.8 (`e0736e5`). Workbench mirrors the schema; the Agent fixture adds a provenance header. Recheck both consumers after any contract change. In this table “code-complete” refers only to the named implementation, not to phase acceptance.
+The schema is v0.8 (`e0736e5`). The Workbench mirrors it, and the Agent keeps a pinned copy with a header that records its source. Recheck both after any contract change.
 
-**Next pilot check:** after [Marketing certification](MARKETING_CERTIFICATION.md), interrupt delivery between the remote commit and local acknowledgement. Restart the worker, look up the original key and verify one receipt, no contact data in the Engine and no CRM activity. Repeat after restore. Keep jobs paused until tenant retention and recovery procedures are approved.
+**"Code-complete" means that the named code exists and passes its local tests. It does not mean that the work package is accepted.**
+
+**Next pilot check.** First fix the two sweep defects under [Open work](#open-work). Then, after [Marketing certification](MARKETING_CERTIFICATION.md), interrupt delivery between the remote commit and local acknowledgement. Restart the worker, look up the original key and verify one receipt, no contact data in the Engine and no CRM activity. Repeat after restore. Keep jobs paused until tenant retention and recovery procedures are approved.
 
 | Work package | Delivered state | Evidence pointer |
 |---|---|---|
 | E-00 Contracts | Code-complete. Pinned SDL with drift test; role/action matrix and principal policy in code. Owner acceptance of tenant/service contracts (the E-00 done-when) remains an open gate. | `website_management_engine/schema_snapshot.graphql`, `website_management_engine/tests/test_schema_snapshot.py`, `utils/actors.py` |
-| E-01 Isolation | Code-complete, PostgreSQL-certified. Migration chain 0001–0007; RLS enabled and forced on 42 tenant tables (verified live on the `wme-pg` container); non-superuser, non-owner runtime role `wme_runtime` (NOSUPERUSER, NOBYPASSRLS) exercised by the certification tests. | `migration/alembic/versions/`, `utils/rls.py` (`create_rls_policies` fails hard), `tests/test_postgres_certification.py`; commits 8690789, ac2ef0e |
+| E-01 Isolation | Code-complete, PostgreSQL-certified. Migration chain 0001–0007; RLS enabled and forced on 42 tenant tables (checked on a local database); non-superuser, non-owner runtime role `wme_runtime` (NOSUPERUSER, NOBYPASSRLS) exercised by the certification tests. | `migration/alembic/versions/`, `utils/rls.py` (`create_rls_policies` fails hard), `tests/test_postgres_certification.py`; commits 8690789, ac2ef0e |
 | E-02 Lead records | Code-complete. Records and guarded mutations with stable-key recovery states; no contact-PII columns or payloads anywhere in the engine (E-PII-01). | `models/postgresql/{site,assistant_config_version,assistant_session,lead_handoff}.py`, `mutations/lead_handoff.py` (`prepareLeadHandoff`, `recordLeadHandoffOutcome`, `reconcileLeadHandoff`); commit 8690789 |
 | E-03 Pilot operations | Code-complete at the fixture level: readiness projection, three jobs seeded paused, reconciliation logic. NOT delivered: the live Marketing local-only intake and certified receipt lookup — the E-03 exit gate (§6 register) stays open; live restart/restore with Marketing-local evidence is not rehearsed. | `queries/site_readiness.py` (`siteReadiness`), `rules/{session_expiry,handoff_retention,receipt_reconciliation}.py`; commit 6767bf2 |
 | E-04 Ad boundary | Code-complete as scoped connection/readiness references only; the engine carries no campaign, spend, or decision domain. | `models/postgresql/marketing_connection.py`, `queries/marketing_connection.py` |
 | E-05 Content governance | Code-complete. Draft/version/import with lineage; human decisions bound to the exact subject and hash. | `mutations/{put_content_draft,create_content_version,import_shadow_content,request_content_review,record_content_decision}.py`; commit a2cc536 |
-| E-06 Release integrity | Immutable manifests, fenced runs and signed observations exist. At freeze, resolve each content reference and reject missing, cross-site, stale, wrong-hash or unapproved versions. Bind code, dependencies, build configuration, workflow, locale policy, assets, redirects, navigation and artifacts. Require valid checks and renewed approval for changed inputs before deployment. | `mutations/release.py`, `models/repositories/release_manifest_repo.py`, `models/repositories/deploy_run_repo.py` |
-| E-07 Locales/measurement | Policy versions, artifacts, connections and snapshots exist. Reject missing or stale required translations at release; prove source lineage, optional omissions and reference parity. Snapshot storage does not collect provider data. | `mutations/locales_seo.py`, `mutations/measurement.py`; commit 1ba0d75 |
+| E-06 Release integrity | **Partly delivered.** Immutable manifests, fenced runs and signed observations exist. Freezing checks only that each item names an ID, a hash and a version. Still needed: reject content that is missing, stale, unapproved, from another site or has the wrong hash; bind code, dependencies, build settings, workflow, locale policy, assets, redirects, navigation and artifacts; and require valid checks and a new approval when any of these change. | `mutations/release.py`, `models/repositories/release_manifest_repo.py`, `models/repositories/deploy_run_repo.py` |
+| E-07 Locales/measurement | Policy versions, artifacts, connections and snapshots exist. Still needed: reject missing or stale required translations at release, and prove source lineage, optional omissions and matching references. Snapshot storage does not collect provider data. | `mutations/locales_seo.py`, `mutations/measurement.py`; commit 1ba0d75 |
 | E-08 Improvement/operations | GEO evidence, insights, draft proposals and repository/domain mappings exist. Verify actual provisioning, recovery and offboarding independently. | `mutations/improvement.py`; commit e71d4df |
 | E-09 Social | Code-complete at the contract layer. Exact post-hash/destination authorization, one fenced publication claim per (version, destination), fenced verdict recording and reconciliation. NOT delivered: live LinkedIn/X/Bluesky provider execution — real posting is a live-owner action, not yet exercised. | `mutations/social.py` (`linkSocialAccount`, `createSocialPostDraft`, `freezeSocialPostVersion`, `beginSocialPublication`, `recordSocialPublicationObservation`, `reconcileSocialPublication`), `models/repositories/social_publication_repo.py`; commit b88d40d |
 
-Historical evidence (December 12, 2026): the local PostgreSQL 16 suite recorded 179 passes and 15 warnings; all 42 tenant tables had RLS enabled and forced. Repeat the tests on a disposable migrated database and check the actual gateway runtime role before accepting a deployment. The local result does not certify that role.
+### 8.3 Recorded test results
+
+| Date | Suite | Result |
+|---|---|---|
+| 2026-12-12 | PostgreSQL 16 | 179 passed; all 42 tenant tables had row security enabled and forced |
+| Undated | PostgreSQL | 213 tests, as stated in an earlier platform README |
+| 2026-12-24 review | Offline | 159 passed, 57 skipped |
+
+The PostgreSQL results used a restricted test role. They do not certify the role that a deployed gateway uses. Repeat them on a disposable database, then check the deployed role itself.
 
 ## 9. Validation and release evidence
 
@@ -403,23 +403,25 @@ Historical evidence (December 12, 2026): the local PostgreSQL 16 suite recorded 
 | E-ANA-01 | Missing/stale sources remain explicit; GEO unavailability never becomes a zero citation metric |
 | E-SOC-01 | Changed account/version invalidates approval; partial publication remains per destination |
 
-Keep unit, PostgreSQL integration and cross-service evidence separate. SQLite or mock tests cannot certify RLS, concurrent production writes or provider behavior. Record command, environment, reference versions, sanitized evidence, result and remaining limits for each gate.
+Report offline, PostgreSQL and cross-service results separately. SQLite and mock tests cannot prove row security, concurrent writes or provider behavior. For each gate, record the command, environment, versions, sanitized evidence, result and remaining limits.
 
 ## 10. Evidence index
 
-Absolute paths to the test files that prove each §9 scenario row. Paths are rooted at `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\`.
+These files hold the tests for each scenario in section 9. They are in [`website_management_engine/tests/`](../website_management_engine/tests). Files whose names end in `_pg`, and `test_postgres_certification.py`, need PostgreSQL.
+
+E-LEAD-02 is only partly covered. The tests use simulated receipts, and they do not show recovery from `Submitting`.
 
 | Scenario | Test file |
 |---|---|
-| E-TEN-01 | `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_postgres_certification.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_phase_1_acceptance.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_improvement_operations_pg.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_locales_measurement_pg.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_social_pg.py` |
-| E-AUTH-01 | `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_postgres_certification.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_phase_1_acceptance.py` |
-| E-LEAD-01 | `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_postgres_certification.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_phase_1_acceptance.py` |
-| E-LEAD-02 | `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_phase_1_acceptance.py` |
-| E-PII-01 | `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_postgres_certification.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_phase_1_acceptance.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_schema_snapshot.py` |
-| E-REL-01 | `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_postgres_certification.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_release_integrity.py` |
-| E-OPS-01 | `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_postgres_certification.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_release_integrity.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_social_pg.py` |
-| E-ANA-01 | `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_locales_measurement.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_improvement_operations.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_locales_measurement_pg.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_improvement_operations_pg.py` |
-| E-SOC-01 | `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_social.py`, `C:\Users\bibo7\gitrepo\continuumint\website_management_engine\website_management_engine\tests\test_social_pg.py` |
+| E-TEN-01 | `test_postgres_certification.py`, `test_phase_1_acceptance.py`, `test_improvement_operations_pg.py`, `test_locales_measurement_pg.py`, `test_social_pg.py` |
+| E-AUTH-01 | `test_postgres_certification.py`, `test_phase_1_acceptance.py` |
+| E-LEAD-01 | `test_postgres_certification.py`, `test_phase_1_acceptance.py` |
+| E-LEAD-02 | `test_phase_1_acceptance.py` |
+| E-PII-01 | `test_postgres_certification.py`, `test_phase_1_acceptance.py`, `test_schema_snapshot.py` |
+| E-REL-01 | `test_postgres_certification.py`, `test_release_integrity.py` |
+| E-OPS-01 | `test_postgres_certification.py`, `test_release_integrity.py`, `test_social_pg.py` |
+| E-ANA-01 | `test_locales_measurement.py`, `test_improvement_operations.py`, `test_locales_measurement_pg.py`, `test_improvement_operations_pg.py` |
+| E-SOC-01 | `test_social.py`, `test_social_pg.py` |
 
 ## 11. Operations and handoff
 
@@ -427,6 +429,6 @@ Define retention separately for session metadata, handoff status, approval evide
 
 Back up Website Engine and Marketing Engine independently and rehearse mapped-tenant receipt reconciliation after restore. Set measured RPO/RTO; durable ordinary commit is not a promise of zero loss under a nonzero disaster RPO.
 
-Before implementation, assign owners for gateway identity, PostgreSQL/runtime role, public-session binding, Marketing local intake, ad provider certification, model/privacy terms, CI authorization and social accounts. Evidence ownership follows the service boundary. No production resource creation, external posting, ad spend, database migration, or existing-project remediation is authorized by creating this plan.
+**Owners are still needed for:** the deployed database role, public session binding, Marketing intake, advertising provider certification, model and privacy terms, deployment authorization and social accounts. This plan authorizes no production resource, external post, advertising spend or shared-database migration.
 
-Operational procedures for this section are delivered in [OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md): environment setup, unknown-write reconciliation, account/provider revocation, unavailable-service behavior, retention, and offboarding/restore gates. Items marked there are live-owner actions the engine deliberately leaves outside its scope.
+The [operations runbook](OPERATIONS_RUNBOOK.md) has the procedures: setup, uncertain writes, revoked access, outages, retention, backup and restore.
