@@ -690,7 +690,13 @@ def test_e03_readiness_paused_jobs_restart_and_honest_reconciliation(
     assert record_outcome(run, tenant, handoff_uuid, "pending_reconciliation").error is None
     set_rls_context(run.session, partition)
     sweep = reconcile_pending_handoffs(run.session)
-    assert sweep == {"reviewed": 1, "received": 0, "failed": 0, "still_pending": 1}
+    assert sweep == {
+        "reviewed": 1,
+        "received": 0,
+        "failed": 0,
+        "still_pending": 1,
+        "stale_submitting": 0,
+    }
     inconclusive = reconcile(run, tenant, handoff_uuid)
     assert error_code(inconclusive) == "PENDING_RECONCILIATION"
 

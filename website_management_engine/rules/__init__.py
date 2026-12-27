@@ -89,11 +89,12 @@ JOB_REGISTRY: Tuple[JobSpec, ...] = (
         ),
         schedule="*/10 * * * *",
         description=(
-            "Reconcile PendingReconciliation handoffs against recorded "
-            "receipt evidence, keyed by the ORIGINAL submission_key "
-            "(no key is ever re-minted). Requires the Marketing-side "
-            "certified receipt lookup (E-03 exit gate); without a "
-            "lookup the sweep reports and changes nothing. "
+            "Reconcile PendingReconciliation handoffs and stale "
+            "Submitting handoffs against recorded receipt evidence, "
+            "keyed by the ORIGINAL submission_key (no key is ever "
+            "re-minted). One lookup per handoff. Requires the "
+            "Marketing-side certified receipt lookup (E-03 exit gate); "
+            "without a lookup the sweep reports and changes nothing. "
             "PAUSED by default."
         ),
     ),
@@ -104,6 +105,7 @@ JOB_REGISTRY: Tuple[JobSpec, ...] = (
 # (architecture §8; analysis §6 item 6). They are configuration here —
 # the job accepts `durations` — and are never hard behavior.
 DEFAULT_RETENTION_DAYS = {"Received": 90, "Failed": 180, "Cancelled": 90}
+DEFAULT_SUBMITTING_STALE_SECONDS = 900
 
 
 def all_jobs() -> Tuple[JobSpec, ...]:
@@ -140,6 +142,7 @@ __all__ = [
     "JobSpec",
     "JOB_REGISTRY",
     "DEFAULT_RETENTION_DAYS",
+    "DEFAULT_SUBMITTING_STALE_SECONDS",
     "all_jobs",
     "enabled_jobs",
     "resolve_callable",

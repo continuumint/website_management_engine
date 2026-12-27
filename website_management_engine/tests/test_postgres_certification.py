@@ -1060,6 +1060,7 @@ def test_e03_jobs_paused_by_default_and_reconciliation_drill(
             "received": 1,
             "failed": 0,
             "still_pending": 0,
+            "stale_submitting": 0,
         }
 
         # Restart persistence: a brand-new session over the same pool
@@ -1085,6 +1086,83 @@ def test_e03_jobs_paused_by_default_and_reconciliation_drill(
         session = cert_env.new_session()
         set_rls_context(session, partition)
         assert apply_handoff_retention(session=session)["flagged"] == 0
+    finally:
+        session.close()
+
+
+def test_sweep_recovers_a_stale_submitting_handoff_under_row_security(
+    cert_env, seeded, monkeypatch
+):
+    from website_management_engine.rules.receipt_reconciliation import (
+        reconcile_pending_handoffs,
+    )
+    from website_management_engine.utils.rls import set_rls_context
+
+    partition = seeded["B"]["partition"]
+    data = seeded["B"]
+    submission_key = "seed-submission-stale-submitting"
+    actor = {
+        "principal": OWNER_PRINCIPAL,
+        "kind": "person",
+        "on_behalf_of": None,
+        "partition_key": partition,
+        "roles": ["operator"],
+    }
+    session = cert_env.new_session()
+    monkeypatch.setattr(Config, "db_session", session, raising=False)
+    try:
+        from website_management_engine.models.repositories import get_repo
+
+        set_rls_context(session, partition)
+        handoff_repo = get_repo("lead_handoff")
+        handoff, _ = handoff_repo.prepare_handoff(
+            session,
+            partition_key=partition,
+            site_uuid=data["site_uuid"],
+            session_uuid=data["session_uuid"],
+            marketing_connection_uuid=data["connection_uuid"],
+            submission_key=submission_key,
+            confirmed_payload_hmac="a" * 64,
+            consent_policy_version=CONSENT_VERSION,
+            actor=actor,
+        )
+        handoff_uuid = handoff.handoff_uuid
+        row, _ = handoff_repo.record_outcome(
+            session,
+            partition_key=partition,
+            handoff_uuid=handoff_uuid,
+            target_state="Submitting",
+            remote_receipt_reference=None,
+            actor=actor,
+        )
+        session.commit()
+        row.updated_at = datetime.datetime.now(
+            datetime.timezone.utc
+        ) - datetime.timedelta(days=2)
+        session.commit()
+
+        def lookup(handoff, connection):
+            assert handoff["submission_key"] == submission_key
+            return {
+                "outcome": "received",
+                "remote_receipt_reference": "fixture-receipt-e03-stale",
+            }
+
+        summary = reconcile_pending_handoffs(session=session, lookup=lookup)
+        assert summary["received"] == 1
+        assert summary["stale_submitting"] == 1
+
+        fresh = cert_env.new_session()
+        set_rls_context(fresh, partition)
+        handoff = (
+            fresh.query(LeadHandoffModel)
+            .filter_by(partition_key=partition, handoff_uuid=handoff_uuid)
+            .first()
+        )
+        assert handoff.recovery_state == "Received"
+        assert handoff.remote_receipt_reference == "fixture-receipt-e03-stale"
+        assert handoff.submission_key == submission_key
+        fresh.close()
     finally:
         session.close()
 

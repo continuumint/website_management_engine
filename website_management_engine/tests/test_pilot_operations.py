@@ -180,6 +180,17 @@ def readiness(info, site_uuid):
     return resolve_site_readiness(info, site_id=site_uuid)
 
 
+def move_to_submitting(agent_info, seeded):
+    """Prepared -> Submitting only: a worker that stopped before an outcome."""
+    first = RecordLeadHandoffOutcome.mutate(
+        None,
+        agent_info,
+        handoff_uuid=seeded.handoff_uuid,
+        outcome="submitting",
+    )
+    assert payload_error(first) is None
+
+
 def move_to_pending(agent_info, seeded):
     """Prepared -> Submitting -> PendingReconciliation (plan §7 path)."""
     def revision():
@@ -189,14 +200,7 @@ def move_to_pending(agent_info, seeded):
             )["revision"]
         )
 
-    first = RecordLeadHandoffOutcome.mutate(
-        None,
-        agent_info,
-        handoff_uuid=seeded.handoff_uuid,
-        outcome="submitting",
-        expected_revision=revision(),
-    )
-    assert payload_error(first) is None
+    move_to_submitting(agent_info, seeded)
     pending = RecordLeadHandoffOutcome.mutate(
         None,
         agent_info,
@@ -205,6 +209,19 @@ def move_to_pending(agent_info, seeded):
         expected_revision=revision(),
     )
     assert payload_error(pending) is None
+
+
+def make_submitting_stale():
+    row = (
+        Config.db_session.query(LeadHandoffModel)
+        .filter_by(partition_key=PARTITION)
+        .first()
+    )
+    row.updated_at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(
+        days=2
+    )
+    Config.db_session.commit()
+
 
 def gate_names(result):
     return set(result.open_gates or [])
@@ -477,21 +494,25 @@ def test_reconciliation_records_found_receipt_from_original_key(
 ):
     seeded = seed_pilot(db_session, operator_info, agent_info)
     move_to_pending(agent_info, seeded)
+    calls = []
 
     def lookup(handoff, connection):
         assert handoff["submission_key"] == "e03-submission-key"
         assert connection["mapped_endpoint"] == "marketing.local"
+        calls.append(handoff["submission_key"])
         return {
             "outcome": "received",
             "remote_receipt_reference": "mkt-receipt-2",
         }
 
     summary = reconcile_pending_handoffs(lookup=lookup)
+    assert calls == ["e03-submission-key"]
     assert summary == {
         "reviewed": 1,
         "received": 1,
         "failed": 0,
         "still_pending": 0,
+        "stale_submitting": 0,
     }
     handoff = get_repo("lead_handoff").get(
         partition_key=PARTITION, handoff_uuid=seeded.handoff_uuid
@@ -514,6 +535,7 @@ def test_reconciliation_without_certified_lookup_changes_nothing(
         "received": 0,
         "failed": 0,
         "still_pending": 1,
+        "stale_submitting": 0,
     }
     handoff = get_repo("lead_handoff").get(
         partition_key=PARTITION, handoff_uuid=seeded.handoff_uuid
@@ -528,6 +550,89 @@ def test_reconciliation_rejects_unknown_verdict(
     move_to_pending(agent_info, seeded)
     with pytest.raises(EngineError):
         reconcile_pending_handoffs(lookup=lambda handoff, connection: "maybe")
+
+
+def test_sweep_recovers_a_stale_submitting_handoff_with_one_lookup(
+    operator_info, agent_info, db_session
+):
+    seeded = seed_pilot(db_session, operator_info, agent_info)
+    move_to_submitting(agent_info, seeded)
+    make_submitting_stale()
+    calls = []
+
+    def lookup(handoff, connection):
+        calls.append(handoff["submission_key"])
+        return {"outcome": "received", "remote_receipt_reference": "mkt-receipt-3"}
+
+    summary = reconcile_pending_handoffs(lookup=lookup)
+    handoff = get_repo("lead_handoff").get(
+        partition_key=PARTITION, handoff_uuid=seeded.handoff_uuid
+    )
+    assert calls == ["e03-submission-key"]
+    assert summary == {
+        "reviewed": 1,
+        "received": 1,
+        "failed": 0,
+        "still_pending": 0,
+        "stale_submitting": 1,
+    }
+    assert handoff["recovery_state"] == "Received"
+    assert handoff["remote_receipt_reference"] == "mkt-receipt-3"
+    assert reconcile_pending_handoffs(lookup=lookup)["reviewed"] == 0
+    assert handoff["submission_key"] == seeded.submission_key
+
+
+def test_sweep_parks_a_stale_submitting_handoff_when_the_lookup_is_inconclusive(
+    operator_info, agent_info, db_session
+):
+    seeded = seed_pilot(db_session, operator_info, agent_info)
+    move_to_submitting(agent_info, seeded)
+    make_submitting_stale()
+    calls = []
+
+    def lookup(handoff, connection):
+        calls.append(handoff["submission_key"])
+        return "pending"
+
+    summary = reconcile_pending_handoffs(lookup=lookup)
+    handoff = get_repo("lead_handoff").get(
+        partition_key=PARTITION, handoff_uuid=seeded.handoff_uuid
+    )
+    assert calls == ["e03-submission-key"]
+    assert summary == {
+        "reviewed": 1,
+        "received": 0,
+        "failed": 0,
+        "still_pending": 1,
+        "stale_submitting": 1,
+    }
+    assert handoff["recovery_state"] == "PendingReconciliation"
+
+
+def test_sweep_leaves_a_recent_submitting_handoff_alone(
+    operator_info, agent_info, db_session
+):
+    seeded = seed_pilot(db_session, operator_info, agent_info)
+    move_to_submitting(agent_info, seeded)
+    calls = []
+
+    def lookup(handoff, connection):
+        calls.append(handoff["submission_key"])
+        return "received"
+
+    summary = reconcile_pending_handoffs(lookup=lookup)
+    handoff = get_repo("lead_handoff").get(
+        partition_key=PARTITION, handoff_uuid=seeded.handoff_uuid
+    )
+    assert calls == []
+    assert summary == {
+        "reviewed": 0,
+        "received": 0,
+        "failed": 0,
+        "still_pending": 0,
+        "stale_submitting": 0,
+    }
+    assert handoff["recovery_state"] == "Submitting"
 
 
 # ----------------------------------------------------------------------

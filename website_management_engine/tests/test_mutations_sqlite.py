@@ -9,6 +9,8 @@ under a constrained runtime role, which this environment cannot
 provide."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from website_management_engine.handlers.config import Config
@@ -36,6 +38,8 @@ from website_management_engine.models.repositories import get_repo
 from website_management_engine.models.repositories.site_repo import (
     activate_config,
 )
+from website_management_engine.queries.site import resolve_site
+from website_management_engine.types.site import SiteType
 from website_management_engine.utils.errors import EngineError
 
 pytestmark = pytest.mark.sqlite_only
@@ -239,6 +243,29 @@ def test_session_requires_active_config(operator_info, agent_info, db_session):
         None, agent_info, site_uuid=site.site.site_uuid, token="tok-1"
     )
     assert replay.replayed is True
+
+
+def test_site_read_serializes_the_active_version(operator_info, db_session):
+    create_tenant(operator_info)
+    site = create_site(operator_info)
+    cfg = put_config(operator_info, site.site.site_uuid)
+    seed_connection("ep1#part1", site.site.site_uuid, operator_info)
+    activate = ActivateAssistantConfig.mutate(
+        None,
+        operator_info,
+        site_uuid=site.site.site_uuid,
+        config_version_uuid=cfg.assistant_config_version.config_version_uuid,
+    )
+    assert payload_error(activate) is None
+
+    row = resolve_site(operator_info, site_uuid=site.site.site_uuid)
+
+    encoded = SiteType.active_assistant_config_version.serialize(
+        row.active_assistant_config_version
+    )
+    assert json.loads(encoded)["config_version_uuid"] == (
+        cfg.assistant_config_version.config_version_uuid
+    )
 
 
 def test_session_expiry_idempotent(operator_info, agent_info, db_session):

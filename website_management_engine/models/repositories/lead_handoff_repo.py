@@ -119,16 +119,19 @@ class LeadHandoffPGRepository(PGEntityRepository):
         older_than,
         limit: Optional[int] = None,
     ):
-        """Terminal rows in one state committed before ``older_than``."""
-        rows = [
-            row
-            for row in self.list_by_state(recovery_state=recovery_state)
-            if getattr(row, "updated_at", None) is not None
-            and row.updated_at < older_than
-        ]
+        """Rows in one state last updated before ``older_than``."""
+        query = (
+            self._session()
+            .query(LeadHandoffModel)
+            .filter(
+                LeadHandoffModel.recovery_state == recovery_state,
+                LeadHandoffModel.updated_at < older_than,
+            )
+            .order_by(LeadHandoffModel.created_at.asc())
+        )
         if limit is not None:
-            rows = rows[: int(limit)]
-        return rows
+            query = query.limit(int(limit))
+        return query.all()
 
     def _row_to_dict(self, row: Any) -> Optional[dict]:
         from ..postgresql.base import normalize_row

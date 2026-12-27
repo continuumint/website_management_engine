@@ -17,12 +17,13 @@ from __future__ import print_function
 
 __author__ = "bibow"
 
+import datetime
 from typing import Any, Optional
 
 from ..handlers.config import Config
 from ..models.repositories import get_repo
 from ..utils.errors import CONFLICT, EngineError
-from . import scheduler_actor
+from . import DEFAULT_SUBMITTING_STALE_SECONDS, scheduler_actor
 
 RECEIPT_RECONCILIATION_JOB_NAME = "receipt-reconciliation"
 
@@ -60,9 +61,12 @@ def reconcile_pending_handoffs(
     now=None,
     limit=None,
     lookup=None,
+    submitting_stale_after=None,
     job_name=RECEIPT_RECONCILIATION_JOB_NAME,
 ):
-    """Sweep PendingReconciliation handoffs and reconcile them.
+    """Sweep PendingReconciliation handoffs and stale Submitting handoffs.
+    An inconclusive lookup parks a stale Submitting handoff in
+    PendingReconciliation.
 
     ``lookup``: `callable(handoff_row, connection_row) -> verdict`,
     where a verdict is the string ``received`` / ``failed`` /
@@ -71,41 +75,55 @@ def reconcile_pending_handoffs(
     same rule the recordLeadHandoffOutcome mutation enforces (plan §6).
 
     Returns ``{"reviewed": N, "received": a, "failed": b,
-    "still_pending": c}``. The no-lookup default changes nothing.
+    "still_pending": c, "stale_submitting": d}``. The no-lookup
+    default changes nothing.
     """
-    del now  # signature symmetry with the other scheduled jobs
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    stale_after = (
+        DEFAULT_SUBMITTING_STALE_SECONDS
+        if submitting_stale_after is None
+        else int(submitting_stale_after)
+    )
     session = session if session is not None else Config.db_session
     handoff_repo = get_repo("lead_handoff")
     connection_repo = get_repo("marketing_connection")
     pending = handoff_repo.list_by_state(
         recovery_state="PendingReconciliation", limit=limit
     )
+    stale = handoff_repo.list_terminal_before(
+        recovery_state="Submitting",
+        older_than=now - datetime.timedelta(seconds=stale_after),
+        limit=limit,
+    )
     result = {
-        "reviewed": len(pending),
+        "reviewed": len(pending) + len(stale),
         "received": 0,
         "failed": 0,
         "still_pending": 0,
+        "stale_submitting": len(stale),
     }
-    if not pending:
+    if not pending and not stale:
         return result
     if lookup is None:
         # Uncertified lookup (E-03 exit gate): report, change nothing.
-        result["still_pending"] = len(pending)
+        result["still_pending"] = result["reviewed"]
         return result
     actor = scheduler_actor(job_name)
     committed = False
-    for row in pending:
+    for row in list(pending) + list(stale):
         handoff = handoff_repo._row_to_dict(row)
         connection = connection_repo._row_to_dict(
             connection_repo._get_row(
                 row.partition_key, row.marketing_connection_uuid
             )
         )
-        target_state = _normalize_verdict(lookup(handoff, connection))
+        verdict = lookup(handoff, connection)
+        target_state = _normalize_verdict(verdict)
         if target_state == "PendingReconciliation":
             result["still_pending"] += 1
-            continue
-        receipt_reference = _receipt_reference(lookup(handoff, connection))
+            if row.recovery_state == "PendingReconciliation":
+                continue
+        receipt_reference = _receipt_reference(verdict)
         if target_state == "Received" and not receipt_reference:
             raise EngineError(
                 CONFLICT,
@@ -121,7 +139,10 @@ def reconcile_pending_handoffs(
             actor=actor,
             trigger=f"scheduler:{job_name}",
         )
-        result["received" if target_state == "Received" else "failed"] += 1
+        if target_state == "Received":
+            result["received"] += 1
+        elif target_state == "Failed":
+            result["failed"] += 1
         committed = True
     if committed:
         session.commit()
