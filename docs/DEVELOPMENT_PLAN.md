@@ -1,8 +1,27 @@
 # Website Engine development plan
 
+## Consolidated platform alignment
+
+This plan covers Website Engine design, implementation and verification. The [platform plan](https://github.com/continuumint/website_management_platform/blob/main/docs/DEVELOPMENT_PLAN.md) defines product gates; the [task tracker](https://github.com/continuumint/website_management_platform/blob/main/docs/PHASE_TASKS.md) records cross-project progress.
+
+### Feature policy and operator assistance
+
+Own versioned tenant feature grants and separate site settings. A platform administrator grants a tenant capability; a tenant administrator requests site enablement only within that grant. Record actor, reason, revision, configuration, dependencies and readiness evidence. Check grants, site setting, current readiness and caller action permission in every protected mutation and dispatch. Revocation blocks new work across sites; regrant never silently reactivates. Keep data and reconcile in-flight effects.
+
+Expose scoped read and draft APIs to the operator assistant through the gateway. Never accept a model-supplied actor or tenant. Keep human decisions and provider execution separate from draft preparation. Return stable denied, stale and conflict results and audit the actual actor without contact data.
+
+| Phase | Engine deliverable | Verification |
+|---|---|---|
+| 0–1 | Version contracts, migrate feature grants/site settings, enforce RLS and conditional revision updates; integrate readiness and handoff recovery. | T1-03/14/15, P1-01/02/05: two tenants, multiple sites, revoked grants, stale updates, restricted runtime role and original-key receipt lookup. |
+| 2 | Store scoped ad connection/readiness references only. Marketing owns campaigns and spend. | ADS-01/02, P2-01: foreign account denied; enabling cannot spend. |
+| 3 | Preserve imported raw hashes and lineage, immutable content versions and human decisions; gate edits by feature policy. | IMP-01, REV-01–03: replay import, race reviewers and reject stale subjects. |
+| 4 | Bind complete manifest, approved inputs, repository/PR identity and environment to fenced CI claims; retain observations. | P4-02, REL-03/04, DEP-01–04: no claim on changed tree, no pointer regression, reconcile unknown outcomes. |
+| 5–6 | Track translation policy and source lineage, required/optional readiness and baseline adoption; preserve authority transitions. | REL-01, IMP-02, P6-01–03: block stale required locales and unreviewed cutover. |
+| 7–8 | Persist provenance for insights, proposals and checkpoints; provide scoped assistant tools and destination-specific social intents. | P7-02–04, SOC-01–04: no service approval, duplicate dispatch or foreign task access. |
+
 **Status:** every work package has code and local tests; not approved for public use · **Version:** 1.2 · **Updated:** 2026-12-25
 
-This plan defines what the Engine stores, how it guards that data and what still has to be proven. For platform status and shared terms, see the [delivery plan](../../website_management_platform/docs/DEVELOPMENT_PLAN.md).
+This plan defines what the Engine stores, how it guards that data and what still has to be proven.
 
 | You want to… | Go to |
 |---|---|
@@ -18,10 +37,9 @@ This plan defines what the Engine stores, how it guards that data and what still
 
 | Item | Why it matters |
 |---|---|
-| Recover handoffs stuck in `Submitting` | The sweep reads only `PendingReconciliation`, so a worker that stops mid-submission leaves a record nobody recovers. |
-| Look up each receipt once | The sweep calls the lookup twice per resolved handoff, and the two answers could differ. |
 | Use a restricted database role | The default stack connects as a superuser, which bypasses row security. |
-| Certify Marketing intake | C1, C4 and C5 fail. See the [certification report](MARKETING_CERTIFICATION.md). |
+| Certify Marketing intake | C1, C4 and C5 fail. See the [certification findings](#marketing-certification). |
+| Verify recovery on the release revision | The sweep at `3132126` scans only pending records and can query each receipt twice. Require stale `Submitting` recovery and a single consistent lookup before enabling it. |
 | Check release contents when freezing | E-06 must reject missing, stale, cross-site or unapproved content. See [section 8.2](#82-implementation-status). |
 
 ## 1. Purpose
@@ -364,7 +382,7 @@ The schema is v0.8 (`e0736e5`). The Workbench mirrors it, and the Agent keeps a 
 
 **"Code-complete" means that the named code exists and passes its local tests. It does not mean that the work package is accepted.**
 
-**Next pilot check.** First fix the two sweep defects under [Open work](#open-work). Then, after [Marketing certification](MARKETING_CERTIFICATION.md), interrupt delivery between the remote commit and local acknowledgement. Restart the worker, look up the original key and verify one receipt, no contact data in the Engine and no CRM activity. Repeat after restore. Keep jobs paused until tenant retention and recovery procedures are approved.
+**Next pilot check.** After [Marketing certification](#marketing-certification) and sweep verification, interrupt delivery between the remote commit and local acknowledgement. Restart the worker, look up the original key and verify one receipt, no contact data in the Engine and no CRM activity. Repeat after restore. Keep jobs paused until tenant retention and recovery procedures are approved.
 
 | Work package | Delivered state | Evidence pointer |
 |---|---|---|
@@ -409,7 +427,7 @@ Report offline, PostgreSQL and cross-service results separately. SQLite and mock
 
 These files hold the tests for each scenario in section 9. They are in [`website_management_engine/tests/`](../website_management_engine/tests). Files whose names end in `_pg`, and `test_postgres_certification.py`, need PostgreSQL.
 
-E-LEAD-02 is only partly covered. The tests use simulated receipts, and they do not show recovery from `Submitting`.
+E-LEAD-02 is only partly covered. The tests use simulated receipts.
 
 | Scenario | Test file |
 |---|---|
@@ -431,4 +449,42 @@ Back up Website Engine and Marketing Engine independently and rehearse mapped-te
 
 **Owners are still needed for:** the deployed database role, public session binding, Marketing intake, advertising provider certification, model and privacy terms, deployment authorization and social accounts. This plan authorizes no production resource, external post, advertising spend or shared-database migration.
 
-The [operations runbook](OPERATIONS_RUNBOOK.md) has the procedures: setup, uncertain writes, revoked access, outages, retention, backup and restore.
+### Consolidated operations and certification
+
+**Database setup.** Use an isolated PostgreSQL 16 instance. The Gateway stack uses `engine-migrate`; do not run a second database on its port. For a standalone test, set a disposable password in `POSTGRES_PASSWORD` and start a local instance:
+
+```sh
+docker run -d --name wme-pg -e POSTGRES_USER=wme -e POSTGRES_PASSWORD -e POSTGRES_DB=wme -p 127.0.0.1:5432:5432 postgres:16
+docker exec wme-pg pg_isready -U wme
+```
+
+Set `DATABASE_URL` to the test owner's `postgresql+psycopg2` URL and run `alembic upgrade head` from `migration/`. Stop if a security policy fails. Run the service as a non-owner without superuser, schema-change or `BYPASSRLS` privileges. Confirm forced row security with positive and cross-tenant negative reads and writes. The bootstrap user cannot prove isolation.
+
+From the project root run `python -m pytest website_management_engine/tests -q` without `TEST_DATABASE_URL` for offline tests. Repeat with `TEST_DATABASE_URL` pointing **only to a disposable database** for concurrency and RLS. The suite rolls back to `0005` and can destroy improvement and social data.
+
+**Recovery decisions**
+
+| Incident | Action and evidence before resuming |
+|---|---|
+| Marketing outage or lost reply | Stop intake. Record only the original key, scope and state. Use `reconcileLeadHandoff` for pending records with an authorized lookup. A durable receipt permits `Received`; a timeout is not absence. Keep unresolved cases pending, never submit with a new key. |
+| Worker stops during `Submitting` | Inspect `leadHandoffList` by recovery state. Require the sweep to include records at least 900 seconds old, skip fresh work and derive state and reference from the same lookup. Without a certified lookup, report only. Verify this on the running revision before relying on automatic recovery. |
+| Uncertain deployment or post | Retain the original fence and claim. Ask the account owner to inspect the provider before retrying. Append observations, use `reconcileSocialPublication` for posts and leave delayed or missing evidence unresolved. Lease expiry is not failure. |
+| Provider revoked or model unavailable | Stop dispatch, revoke access at the provider, update connection readiness and check outstanding effects. Never substitute an unapproved model or infer revocation from removal of a credential reference. |
+
+**Schedules and retention.** All jobs start paused. An external scheduler must invoke them per tenant only after review and approval. Suggested intervals: `session-expiry` every five minutes, `receipt-reconciliation` every ten minutes and `handoff-retention` daily at 03:00. Set time zone, batch limits, retry bounds and alert thresholds. Proposed retention is 90 days for received/cancelled and 180 days for failed handoffs. The retention job emits deduplicated events, not deletions. Marketing owns contact deletion; keep approvals and observations append-only.
+
+**Restore and offboarding.** Back up with `pg_dump` under an authorized role and protect the dump. Restore to a separate empty database. Recreate grants, verify forced RLS with two tenants, reconcile receipt keys against Marketing's independent restore and compare deployments/posts with provider records. Measure recovery time and data loss before resuming. Offboarding needs owner-approved retention, access revocation and audit export; there is no automated tenant purge or proven restore schedule.
+
+### Marketing certification
+
+**Live intake is blocked.** The 2026-12-12 assessment, repeated 2026-12-23 against `marketing_engine` at `63d82fc`, produced these results:
+
+| Gate | Finding | Required evidence from Marketing |
+|---|---|---|
+| C1 Concurrent deduplication | Failed: check then insert, non-unique index | Enforce unique `(partition_key, dedupe_key)` with conflict-target upsert or conditional write. Eight simultaneous same-key requests create one row and receipt. Reject changed payloads under the same key. |
+| C2 Atomic receipt | Static pass: one store write | Crash during receipt creation leaves no orphan lead. Commit the receipt and lead together. |
+| C3 Inbox retention | Static pass: common storage | Read the committed lead through the authorized inbox after restart. Deny foreign tenants. |
+| C4 Replay exclusion | Failed: `replay_worker` can reach CRM forwarding | Exclude website sources from replay and direct forwarding. Observe zero CRM calls during retries, restart and recovery. |
+| C5 Local-only intake | Failed: no enforced local-only mode | Enforce source policy before provider selection, object mapping and every send. Prove zero external dispatches on intake and lookup. |
+
+From this project root, run `python scripts/certify_marketing_intake.py --reference` to check the harness, then `python scripts/certify_marketing_intake.py --repo <candidate-repo> --json report.json` on an approved candidate. `--criteria C1,C4` narrows a diagnostic run, not the release gate. `UNKNOWN` fails. A static pass checks source structure only; injected test stores and forwarders enable runtime probes. Record the candidate revision, full report, mapped-tenant receipt lookup and restart/restore evidence before requesting approval.

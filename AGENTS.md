@@ -5,9 +5,8 @@ Rules for people and coding agents changing this project. [CODING_STANDARDS.md](
 | Read | For |
 |---|---|
 | [Development plan](docs/DEVELOPMENT_PLAN.md) | Ownership, data model, operations, status and tests |
-| [Operations runbook](docs/OPERATIONS_RUNBOOK.md) | Migrations, uncertain writes, scheduled jobs, backup and restore |
-| [Marketing certification](docs/MARKETING_CERTIFICATION.md) | The checks that must pass before live lead intake |
-| [Platform plan](../website_management_platform/docs/DEVELOPMENT_PLAN.md) | Cross-project status, blockers and launch gates |
+| [Operations and certification](docs/DEVELOPMENT_PLAN.md#consolidated-operations-and-certification) | Migrations, recovery, schedules, restore and Marketing checks |
+| [Platform plan](https://github.com/continuumint/website_management_platform/blob/main/docs/DEVELOPMENT_PLAN.md) | Cross-project status, blockers and launch gates |
 
 ## What this project does
 
@@ -33,7 +32,7 @@ python -m pytest website_management_engine/tests -q
 
 Run both before merging. **An offline pass says nothing about tenant isolation.**
 
-> **Use a disposable database.** The PostgreSQL tests roll migrations back to `0005`, which drops the improvement and social tables. The [runbook](docs/OPERATIONS_RUNBOOK.md#1-set-up-a-database) shows how to start a throwaway one.
+> **Use a disposable database.** The PostgreSQL tests roll migrations back to `0005`, which drops the improvement and social tables. See [database setup](docs/DEVELOPMENT_PLAN.md#consolidated-operations-and-certification).
 
 ## Layout
 
